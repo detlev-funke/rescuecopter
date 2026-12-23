@@ -1,0 +1,52 @@
+# Prüft und baut das Spiel bei jedem Push. Von main aus geht es danach auf GitHub Pages online.
+# Einmalig nötig: Settings → Pages → Source: „GitHub Actions“.
+name: Bauen und veröffentlichen
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bauen:
+    # Pull Requests aus diesem Repository sind schon durch den Push geprüft
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Rust laut rust-toolchain.toml
+        run: rustup toolchain install 1.97.0 --profile minimal --target wasm32-unknown-unknown
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      - uses: actions/upload-pages-artifact@v5
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          path: dist/web
+
+  veroeffentlichen:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: bauen
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    concurrency:
+      group: pages
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@v5

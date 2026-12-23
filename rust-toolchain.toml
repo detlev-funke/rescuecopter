@@ -1,0 +1,5 @@
+# Fest gepinnt: Fehlerberichte lassen sich nur mit bitgleicher Simulation exakt nachspielen.
+[toolchain]
+channel = "1.97.0"
+profile = "minimal"
+targets = ["wasm32-unknown-unknown"]

@@ -24,7 +24,7 @@ Handys können Browser nicht.
 
 ## Entwickeln
 
-Benötigt Node 22+, Rust und das WASM-Ziel (`rustup target add wasm32-unknown-unknown`).
+Benötigt Node 22+ und Rust über rustup. Version und WASM-Ziel stehen in `rust-toolchain.toml`.
 
 ```sh
 npm install
@@ -39,6 +39,12 @@ npm test        # Physik- und Spieltests, ein Autopilot fliegt die Stufen durch
 - `src/gfx/` – Darstellung mit Three.js. Alle Modelle und Oberflächen entstehen im Code.
 - `src/sim.ts` – Brücke zur Simulation. Die Offsets müssen zu `sim/src/lib.rs` passen.
 - `src/net.ts` – Koop über zwei Geräte: Es werden nur Eingaben übertragen, beide Seiten rechnen dasselbe Spiel.
+
+## Veröffentlichen
+
+`.github/workflows/pages.yml` prüft, testet und baut bei jedem Push. Von `main` aus landet das Spiel danach auf GitHub Pages:
+<https://detlev-funke.github.io/rescuecopter/>. Einmalig nötig: Settings → Pages → Source „GitHub Actions“.
+Die Seite ist öffentlich. Für ein privates Repository verlangt GitHub dafür einen Bezahltarif (Pro oder höher).
 
 ## Fehler melden
 
