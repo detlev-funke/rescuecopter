@@ -121,8 +121,12 @@ export function glowTexture() {
   g.fillStyle = r; g.fillRect(0, 0, 64, 64);
   return (glowTex = new THREE.CanvasTexture(c));
 }
+const glowMats = new Map<number, THREE.SpriteMaterial>();
+/** Leuchtpunkt. Gleiche Farbe teilt sich das Material: zum Verändern vorher clone() */
 export function glow(color: number, size: number) {
-  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false }));
+  let m = glowMats.get(color);
+  if (!m) glowMats.set(color, (m = new THREE.SpriteMaterial({ map: glowTexture(), color, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false })));
+  const s = new THREE.Sprite(m);
   s.scale.setScalar(size);
   return s;
 }

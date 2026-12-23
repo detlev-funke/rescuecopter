@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { anisotropic } from './tier';
 
 function hash(x: number, y: number, s: number) {
   let h = (x * 374761393 + y * 668265263 + s * 1442695041) | 0;
@@ -41,8 +42,24 @@ export function noiseTexture() {
   t.minFilter = THREE.LinearMipmapLinearFilter;
   t.magFilter = THREE.LinearFilter;
   t.generateMipmaps = true;
-  t.anisotropy = 8;
+  anisotropic(t, [1, 2, 4]);
   t.needsUpdate = true;
+  return t;
+}
+/** Gespeichert ist die Differenz über anderthalb Texel im Bereich ±GRAD / 2 */
+export const GRAD = 0.5;
+/** Gefälle der Rauschtextur: rg von deren b, ba von deren r. Ein Zugriff statt zweier zusätzlicher je Maßstab. */
+export function gradientTexture(src: THREE.DataTexture) {
+  const n = 256, m = n - 1, s = src.image.data as Uint8Array, d = new Uint8Array(n * n * 4);
+  // anderthalb Texel weiter: Mittel aus den beiden Nachbarn, wie es der Filter der Grafikkarte liefert
+  const at = (x: number, y: number, c: number) => s[((y & m) * n + (x & m)) * 4 + c];
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) [2, 0].forEach((c, k) => {
+    const v = at(x, y, c), o = (y * n + x) * 4 + k * 2;
+    d[o] = Math.min(255, Math.max(0, Math.round(127.5 + ((at(x + 1, y, c) + at(x + 2, y, c)) / 2 - v) / GRAD)));
+    d[o + 1] = Math.min(255, Math.max(0, Math.round(127.5 + ((at(x, y + 1, c) + at(x, y + 2, c)) / 2 - v) / GRAD)));
+  });
+  const t = new THREE.DataTexture(d, n, n, THREE.RGBAFormat);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.generateMipmaps = true; t.needsUpdate = true;
   return t;
 }
 

@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import type { Solid } from '../sim';
 import { fbm2, noise2 } from './noise';
+import { casterDepth } from './shadow';
+import { tier } from './tier';
 import { FL, fieldAt, rockField, type FieldKind } from './rocks-field';
 
 /**
@@ -14,7 +16,7 @@ import { FL, fieldAt, rockField, type FieldKind } from './rocks-field';
 const ERR = [1.8, 1.4, 1.15];
 /** Toleranzen der Detailstufen in Metern, jeweils um Wurzel zwei gröber */
 const TOL = [0.05, 0.07, 0.1, 0.14, 0.2, 0.28, 0.4, 0.56];
-let quality = 2, screenH = 0, plain = false;
+let quality = 2;
 /** Grafikstufe 0..2: bestimmt, wie fein die Felsen im Verhältnis zur Bildgröße aufgelöst werden */
 export function setRockQuality(q: number) { quality = Math.min(2, Math.max(0, Math.round(q))); }
 
@@ -250,12 +252,13 @@ class Shape {
 const v2 = new THREE.Vector2(), v3 = new THREE.Vector3();
 let lastEnd = 0, spent = 0;
 /** Bildhöhe für die Wahl der Detailstufe; ohne Schatten läuft die niedrigste Grafikstufe, auch wenn sie niemand gemeldet hat */
-function grab(r: THREE.WebGLRenderer) { screenH = r.getDrawingBufferSize(v2).y; plain = !r.shadowMap.enabled; }
 
 /**
  * Ein Fels mit seinen Detailstufen. Der Renderer ruft update() vor jedem Bild auf: Dort wird aus Abstand und
  * Bildgröße die nötige Feinheit bestimmt und das passende Netz gebaut, sobald der Fels ins Bild kommt.
  */
+/** Passende Detailstufe (gebrochen), wenn das halbe Bild half Meter hoch ist */
+const level = (half: number) => Math.min(TOL.length - 1, Math.max(0, 2 * Math.log2((ERR[quality] * 2 * half) / tier.px / TOL[0])));
 class RockLOD extends THREE.LOD {
   private built: (THREE.Mesh | null)[] = TOL.map(() => null);
   private cur = -1; private born = performance.now();
@@ -263,13 +266,15 @@ class RockLOD extends THREE.LOD {
   constructor(private shape: Shape, private mat: THREE.Material, private extra: THREE.Mesh[] = []) {
     super();
     for (const m of extra) { m.castShadow = m.receiveShadow = true; this.add(m); }
+    // Alle Stufen, die der normale Flug durchläuft (Bildausschnitt 41 bis 50 m hoch), schon beim Laden bauen: im Flug ruckte jede
+    for (let i = Math.round(level(20)); i <= Math.round(level(25)); i++) { this.show(i); this.built[i]!.visible = false; }
     this.show(TOL.length - 1);
   }
   private show(i: number) {
     let m = this.built[i];
     if (!m) {
       m = this.built[i] = new THREE.Mesh(this.shape.geometry(TOL[i]), this.mat);
-      m.castShadow = m.receiveShadow = true; m.onBeforeRender = grab;
+      m.castShadow = m.receiveShadow = true; m.customDepthMaterial = casterDepth(false, false);
       this.add(m);
     }
     if (this.cur >= 0 && this.cur !== i) this.built[this.cur]!.visible = false;
@@ -279,8 +284,7 @@ class RockLOD extends THREE.LOD {
   override update(cam: THREE.Camera) {
     const c = cam as THREE.PerspectiveCamera, sh = this.shape, ox = this.matrixWorld.elements[12], oy = this.matrixWorld.elements[13];
     const d = Math.max(1, c.position.z - sh.o.z1), half = (Math.tan((c.fov * Math.PI) / 360) * d) / (c.zoom || 1);
-    const px = (screenH || innerHeight * Math.min(devicePixelRatio, [1, 1.5, 2][quality])) / (2 * half);
-    const want = Math.min(TOL.length - 1, Math.max(0, 2 * Math.log2(ERR[plain ? 0 : quality] / px / TOL[0])));
+    const want = level(half);
     const dirv = c.getWorldDirection(v3), k = d / Math.max(0.2, -dirv.z), mx = c.position.x + dirv.x * k, my = c.position.y + dirv.y * k;
     const s = sh.s, inView = Math.abs((s.x0 + s.x1) / 2 + ox - mx) < half * c.aspect * 1.2 + sh.hw + 4 && s.y0 + oy < my + half * 1.2 + 4 && s.y1 + oy > my - half * 1.2 - 4;
     const now = performance.now();

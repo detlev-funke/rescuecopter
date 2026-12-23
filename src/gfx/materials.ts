@@ -6,12 +6,16 @@ export { shared };
 export const initShared = initAtmosphere;
 
 /** pos: verschiebt Punkte vor der Projektion, bake: vorberechnete Verschattung aus dem Attribut aBake */
-export type Patch = { decl?: string; color?: string; vert?: string; vdecl?: string; pos?: string; bake?: boolean };
+export type Patch = { decl?: string; color?: string; vert?: string; vdecl?: string; pos?: string; bake?: boolean;
+  /** Sparsame Beleuchtung, siehe MATTE in atmosphere.ts; nur zusammen mit fein unterteilten Netzen, der Dunst wird dann je Eckpunkt gerechnet */
+  matte?: 1 | 2 };
 
 /** Standardmaterial (PBR, Schatten, Nebel) mit eigener Oberfläche. */
 export function surface(p: Patch, params: THREE.MeshStandardMaterialParameters = {}, uniforms: Record<string, THREE.IUniform> = {}) {
   const m = new THREE.MeshStandardMaterial(params);
-  if (p.bake) { const d = m as unknown as { defines: Record<string, string> }; d.defines = { ...d.defines, USE_BAKE: '' }; }
+  const d = m as unknown as { defines: Record<string, string> };
+  if (p.bake) d.defines = { ...d.defines, USE_BAKE: '' };
+  if (p.matte) d.defines = { ...d.defines, MATTE: String(p.matte), USE_VFOG: '' };
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, shared, uniforms);
     s.vertexShader = s.vertexShader
@@ -29,9 +33,15 @@ export function surface(p: Patch, params: THREE.MeshStandardMaterialParameters =
       .replace('#include <common>', `#include <common>
         varying vec3 vW; varying vec3 vN;
         ${p.bake ? 'varying vec2 vBake;' : ''}
+        // Von drei Seiten projiziert. Gelesen wird nur, was sichtbar beiträgt (auf ebenen Flächen eine Seite statt drei); die Mip-Stufe
+        // steht vorher fest, denn innerhalb einer Verzweigung gibt es keine Ableitungen.
         vec4 tri(vec3 p, vec3 n) {
-          vec3 w = pow(abs(n), vec3(4.0)); w /= w.x + w.y + w.z;
-          return texture2D(uNoise, p.zy) * w.x + texture2D(uNoise, p.xz) * w.y + texture2D(uNoise, p.xy) * w.z;
+          vec3 w = n * n; w = max(w * w - 0.04, 0.0); w /= w.x + w.y + w.z;
+          vec3 dx = dFdx(p), dy = dFdy(p); float l = 8.0 + 0.25 * log2(dot(dx, dx) * dot(dy, dy) + 1e-16); vec4 r = vec4(0.0);
+          if (w.x > 0.0) r += textureLod(uNoise, p.zy, l) * w.x;
+          if (w.y > 0.0) r += textureLod(uNoise, p.xz, l) * w.y;
+          if (w.z > 0.0) r += textureLod(uNoise, p.xy, l) * w.z;
+          return r;
         }
         float h1(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
         ${p.decl ?? ''}`)
@@ -42,13 +52,15 @@ export function surface(p: Patch, params: THREE.MeshStandardMaterialParameters =
       .replace('#include <emissivemap_fragment>', `totalEmissiveRadiance += emit_;`)
       .replace('#include <aomap_fragment>', `reflectedLight.indirectDiffuse *= ao_; reflectedLight.indirectSpecular *= ao_ * spec_;`);
   };
-  m.customProgramCacheKey = () => JSON.stringify(p);
+  // Einmal gerechnet: three.js fragt bei jedem Materialwechsel danach
+  const key = JSON.stringify(p); m.customProgramCacheKey = () => key;
   return m;
 }
 
+/** Körnung als Neigung der Fläche. Das Gefälle kommt aus den Ableitungen im Bild: ein Satz Zugriffe statt vier */
 export const bump = (scale: string, k: string) => `{
-  vec3 e = vec3(0.004, 0.0, 0.0); vec3 q = vW * ${scale};
-  float a = tri(q, vN).r; bump_ += vec3(a - tri(q + e.xyy, vN).r, a - tri(q + e.yxy, vN).r, a - tri(q + e.yyx, vN).r) * ${k};
+  float h_ = tri(vW * ${scale}, vN).r * ${((0.004 * +k) / +scale).toFixed(6)}; vec3 dx_ = dFdx(vW), dy_ = dFdy(vW), a_ = cross(dy_, vN), b_ = cross(vN, dx_);
+  float t_ = dot(dx_, a_); bump_ -= (dFdx(h_) * a_ + dFdy(h_) * b_) * (sign(t_) / max(abs(t_), 1e-7));
 }`;
 
 /** Nässe macht dunkler und glatter, Neuschnee bleibt auf flachen Stellen liegen. por: wie stark der Stoff Wasser aufnimmt */
@@ -91,12 +103,20 @@ const rockDetail = `
   float run = texture2D(uNoise, vec2((vRk.x + (vW.x + vW.z) * (1.0 - on_)) * 0.19, vW.y * 0.011)).b;
   vec2 P = vW.xz; vec4 g0 = texture2D(uNoise, P * 0.0037);`;
 
+/**
+ * Materialien überleben Level und Mission: Was einmal übersetzt ist, wird nie wieder verworfen. Instanzierte und einfache Netze
+ * brauchen je ein eigenes Objekt, sonst wechselt three.js bei jedem Bild zwischen zwei Shadern desselben Materials hin und her.
+ */
+const kept = new Map<string, THREE.MeshStandardMaterial>();
+export function keep(key: string, make: () => THREE.MeshStandardMaterial) { let m = kept.get(key); if (!m) kept.set(key, (m = make())); return m; }
+
 export type RockKind = 'rock' | 'ice' | 'tunnel' | 'gneiss' | 'sandstone';
 /**
  * Felsnadeln und Geröll (rock: Kalk wie am Bergsee, gneiss: Everest, sandstone: Wüste), Eistürme, Tunnelpfeiler.
  * Farben und Schichtung folgen dem Gelände derselben Mission (ground.ts), damit beides wie ein Gestein wirkt.
  */
-export function rockMaterial(kind: RockKind) {
+export function rockMaterial(kind: RockKind, instanced = false) { return keep(`rock ${kind} ${instanced}`, () => makeRock(kind)); }
+function makeRock(kind: RockKind) {
   // x Wasserspiegel: darunter und knapp darüber ist der Fels nass und veralgt
   const env = { value: new THREE.Vector4(-999, 0, 0, 0) };
   const shade = `rock *= mix(0.4, 1.12, smoothstep(0.16, 0.62, cav)) * (1.0 - 0.3 * enc); ao_ *= mix(0.4, 1.0, smoothstep(0.12, 0.55, cav)) * (1.0 - 0.45 * enc);`;
@@ -188,7 +208,7 @@ export function rockMaterial(kind: RockKind) {
   const m = surface({
     vdecl: 'attribute vec4 aRk; varying vec4 vRk;', vert: 'vRk = aRk;',
     decl: 'uniform sampler2D uRockD; uniform vec4 uRockEnv; varying vec4 vRk;',
-    color: rockDetail + c[kind],
+    color: rockDetail + c[kind], matte: 2,
   }, { roughness: 1 }, { uRockD: fieldUniform(field), uRockEnv: env });
   m.userData.env = env;
   // Im Tunnel tauchen Pfeiler erst im Flug auf: Das Relieffeld (einmalig einige zehn Millisekunden) schon beim Laden rechnen
@@ -197,8 +217,7 @@ export function rockMaterial(kind: RockKind) {
 }
 
 /** Fassaden: uv in Metern, aSeed bestimmt Stil und Beleuchtung. */
-export function facadeMaterial() {
-  return surface({
+export const facadeMaterial = () => keep('facade', () => surface({
     vdecl: 'attribute vec2 aSeed; varying vec2 vSeed; varying vec2 vM;',
     vert: 'vSeed = aSeed; vM = uv;',
     decl: 'varying vec2 vSeed; varying vec2 vM;',
@@ -232,15 +251,13 @@ export function facadeMaterial() {
         emit_ += lamp * win * mix(on, uLit * 0.8, far) * inside * (0.35 + uLit * 2.2);
         bump_ += vec3(h1(id + 7.0) - 0.5, h1(id + 3.0) - 0.5, 0.0) * 0.05 * win * (1.0 - far);
       }`,
-  }, { roughness: 1, metalness: 0 });
-}
+  }, { roughness: 1, metalness: 0 }));
 
-export function concreteMaterial(color: number, rough = 0.9) {
-  return surface({
+export const concreteMaterial = (color: number, rough = 0.9) => keep(`concrete ${color} ${rough}`, () => surface({
     color: `vec4 n1 = tri(vW * 0.08, vN); vec4 n2 = tri(vW * 0.6, vN);
       diffuseColor.rgb *= (0.65 + 0.35 * n1.r + 0.4 * n2.r); ${bump('0.3', '1.2')} ${wx('0.7')} ${fireGlow}`,
-  }, { color, roughness: rough });
-}
+  }, { color, roughness: rough }));
 
+/** Einfarbiges Material. Gleiche Angaben liefern dasselbe Objekt: nicht verändern, für eigene Zwecke clone() aufrufen */
 export const plain = (color: number, roughness = 0.6, metalness = 0, extra: THREE.MeshStandardMaterialParameters = {}) =>
-  new THREE.MeshStandardMaterial({ color, roughness, metalness, ...extra });
+  keep(`plain ${color} ${roughness} ${metalness} ${JSON.stringify(extra)}`, () => new THREE.MeshStandardMaterial({ color, roughness, metalness, ...extra }));

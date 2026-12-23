@@ -7,8 +7,13 @@ import { initShared, plain, shared } from './materials';
 import { Sky } from './sky';
 import { Weather } from './weather';
 import { Crowd } from './people';
+import { AutoTier, Governor } from './governor';
+import { Meter } from './meter';
+import { assignDepth, SunShadow } from './shadow';
+import { pixelRatio, setTier, tier } from './tier';
 
 export type Focus = 'heli0' | 'heli1' | 'runner' | 'both';
+const MT = new THREE.Matrix4();
 const damp = (a: number, b: number, k: number, dt: number) => a + (b - a) * (1 - Math.exp(-k * dt));
 
 /** Alles Sichtbare: Szene, Kamera, Effekte. Liest nur, ändert die Simulation nie. */
@@ -40,44 +45,76 @@ export class View {
   /** Menü: Kamera dicht am Hubschrauber, nach rechts gerückt */
   menu = 0;
   private quality = 2;
-  private slow = 0;
+  private shade: SunShadow;
+  private gov = new Governor(); private tierAuto: AutoTier;
+  /** Messwerte des laufenden Spiels, für den Fehlerbericht */
+  readonly meter = new Meter();
 
   constructor(private canvas: HTMLCanvasElement, private sim: Sim) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Die eingebaute Prüfung wartet nach jedem Shader auf den Treiber; warm() fragt stattdessen einmal am Ende nach
+    this.renderer.debug.checkShaderErrors = false;
     initShared();
-    this.sky = new Sky(this.renderer);
+    this.sky = new Sky();
     this.weather = new Weather(this.sky, this.scene, this.renderer, this.sun, this.hemi);
     this.scene.fog = new THREE.Fog(0x808080, 100, 0.001);
     const s = this.sun.shadow;
-    s.mapSize.set(2048, 2048); s.bias = -0.0006; s.normalBias = 0.12;
+    s.bias = -0.0006;
     Object.assign(s.camera, { left: -75, right: 75, top: 60, bottom: -60, near: 10, far: 420 });
-    this.sun.castShadow = true;
+    this.shade = new SunShadow(this.renderer, this.sun); this.shade.size(this.quality);
+    let ls: Storage | null = null; try { ls = localStorage; } catch { /* privat surfen */ }
+    this.tierAuto = new AutoTier(ls, matchMedia('(pointer: coarse)').matches);
     this.shots = new THREE.InstancedMesh(new THREE.PlaneGeometry(3.6, 0.5), new THREE.MeshBasicMaterial({ map: glowTexture(), color: 0xffc070, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, fog: false }), 96);
     this.shots.frustumCulled = false; this.shots.count = 0;
     this.fire = this.fireWall();
     this.scene.add(this.sky.mesh, this.sun, this.sun.target, this.hemi, this.fx.points, this.flakes.points, this.crowd.group, this.shots, this.flash, this.fire, this.weather.group);
-    this.resize();
+    this.hide = [this.fx.points, this.flakes.points, ...this.weather.drops, this.shots];
+    this.apply(this.quality);
   }
 
   resize() {
-    const w = this.canvas.clientWidth || innerWidth, h = this.canvas.clientHeight || innerHeight;
-    const cap = [1, 1.5, 2][this.quality + 0] ?? 1.5;
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, cap));
-    this.renderer.setSize(w, h, false);
+    const w = this.canvas.clientWidth || innerWidth, h = this.canvas.clientHeight || innerHeight, full = pixelRatio(w, h, this.quality), r = this.renderer;
+    tier.px = h * full;
+    r.setPixelRatio(full * this.gov.scale);
+    r.setSize(w, h, false);
     this.cam.aspect = w / h;
     this.cam.updateProjectionMatrix();
-    const px = (h * this.renderer.getPixelRatio()) / (2 * Math.tan((this.cam.fov * Math.PI) / 360));
-    this.fx.u.px.value = px; this.flakes.u.px.value = px;
+    const H = h * full * this.gov.scale, px = H / (2 * Math.tan((this.cam.fov * Math.PI) / 360));
+    this.fx.u.px.value = px; this.flakes.u.px.value = px; this.fx.u.top.value = Math.min(H * 0.36, 500); this.fx.area = H * H * this.cam.aspect;
   }
   /** Andere Simulation zeigen (Rückblick im Fehlerbericht) */
   use(s: Sim) { if (s !== this.sim) { this.sim = s; this.levelV = -1; } }
   get gfxLevel() { return this.quality; }
-  setQuality(q: number) { if (q !== this.quality) this.cold = true; this.quality = q; this.renderer.shadowMap.enabled = q > 0; this.sun.castShadow = q > 0; this.resize(); }
+  /** Maßstab der gezeichneten Auflösung, 1 = volle Schärfe der Stufe */
+  get scale() { return this.gov.scale; }
+  setQuality(q: number) { if (this.auto) q = this.tierAuto.next(this.gov); if (q !== this.quality) this.cold = true; this.apply(q); }
+  private apply(q: number) { this.quality = q; this.gov.reset(); if (!this.auto) this.gov.step = 0; setTier(q); shared.uTier.value.x = q; this.shade.size(q); this.resize(); }
   /** Nach einem Levelaufbau oder Wechsel der Grafikstufe ist noch nicht alles einmal gezeichnet worden */
   private cold = true;
+  /** Falsch, solange Shader übersetzt werden und noch das alte Bild steht; das Spiel wartet so lange */
+  get ready() { return !this.cold && this.version === this.levelV; }
+  private get version() { return this.sim.starts * 1e4 + this.sim.cur[H.level]; }
+  private since = 0;
+  /**
+   * Alle Shader der Szene in Auftrag geben, ohne auf den Treiber zu warten; false, solange noch welche in Arbeit sind.
+   * Danach bleibt jedes Programm bestehen, auch wenn sein letztes Material verschwindet.
+   */
+  private compile(): boolean {
+    const r = this.renderer, progs = r.info.programs as unknown as { usedTimes: number; keep?: boolean; isReady(): boolean }[];
+    r.compile(this.scene, this.cam);
+    // Schattenwerfer gesondert: ihr Tiefenmaterial kennt compile() nicht
+    const g = new THREE.Group(), seen = new Set<THREE.Material>();
+    this.scene.traverse((o) => {
+      const m = o as THREE.InstancedMesh, d = m.customDepthMaterial;
+      if (!m.castShadow || !d || seen.has(d)) return;
+      seen.add(d); g.add(m.isInstancedMesh ? new THREE.InstancedMesh(m.geometry, d, 1) : new THREE.Mesh(m.geometry, d));
+    });
+    const t = r.getRenderTarget(); r.setRenderTarget(this.sun.shadow.map); r.compile(g, this.cam, this.scene); r.setRenderTarget(t);
+    for (const o of g.children) if ((o as THREE.InstancedMesh).isInstancedMesh) (o as THREE.InstancedMesh).dispose();
+    for (const p of progs) if (!p.keep) { p.keep = true; p.usedTimes++; }
+    return progs.every((p) => p.isReady());
+  }
   /**
    * Alles einmal zeichnen, auch was gerade unsichtbar ist oder außerhalb des Bildes liegt, auf einem einzigen Pixel.
    * Der Grafiktreiber übersetzt Shader und lädt Texturen und Geometrie erst beim ersten Gebrauch. Das soll beim Laden
@@ -90,12 +127,18 @@ export class View {
       // Detailstufen blenden sich beim Zeichnen selbst wieder aus, wenn sie weit weg sind: für dieses eine Bild abstellen
       const l = o as THREE.LOD; if (l.isLOD && l.autoUpdate) { l.autoUpdate = false; lods.push(l); }
     });
-    r.setScissorTest(true); r.setScissor(0, 0, 1, 1);
-    this.level!.lake?.render(r, this.scene, this.cam, hide, this.quality, true);
+    r.setScissorTest(true); r.setScissor(0, 0, 1, 1); this.shade.draw();
     r.render(this.scene, this.cam);
+    this.level!.lake?.render(r, this.scene, this.cam, hide, this.quality, true);
     r.setScissorTest(false);
     for (const [o, v, f] of was) { o.visible = v; o.frustumCulled = f; }
     for (const l of lods) l.autoUpdate = true;
+    this.shade.draw();
+    const gl = r.getContext();
+    for (const p of r.info.programs as unknown as { program: WebGLProgram; name: string; vertexShader: WebGLShader; fragmentShader: WebGLShader; ok?: boolean }[]) if (!p.ok) {
+      p.ok = true;
+      if (!gl.getProgramParameter(p.program, gl.LINK_STATUS)) console.error('Shader', p.name, gl.getProgramInfoLog(p.program), gl.getShaderInfoLog(p.vertexShader), gl.getShaderInfoLog(p.fragmentShader));
+    }
   }
 
   private fireWall() {
@@ -118,12 +161,21 @@ export class View {
     return g;
   }
 
+  private built = ''; private builtSim: Sim | null = null;
   private rebuild() {
-    const { sim, scene } = this, m = sim.cur[H.mission], mode = sim.cur[H.mode];
-    if (this.level) { scene.remove(this.level.group); this.level.dispose(); }
-    this.level = new Level(sim); this.cold = true;
-    if (this.level.lake) this.level.lake.backdrop = [this.sky.mesh];
-    scene.add(this.level.group);
+    const { sim, scene } = this, m = sim.cur[H.mission], n = sim.cur[H.helis];
+    // Neustart nach einem Absturz oder Flug nach dem Menü: Die Landschaft steht schon
+    const key = [m, sim.cur[H.stage], sim.cur[H.seed]].join();
+    if (this.level && key === this.built && sim === this.builtSim) this.level.sync(true);
+    else {
+      if (this.level) { scene.remove(this.level.group); this.level.dispose(); }
+      this.level = new Level(sim); this.built = key; this.builtSim = sim; this.cold = true;
+      if (this.level.lake) this.level.lake.backdrop = [this.sky.mesh];
+      scene.add(this.level.group);
+      // Zwischen zwei Leveln ist die einzige Stelle, an der sich die Stufe von selbst ändert
+      if (this.auto) { const q = this.tierAuto.next(this.gov); if (q !== this.quality) this.apply(q); }
+      this.gov.reset();
+    }
     this.weather.start(m, sim.cur[H.seed], sim.cur[H.stage]);
     if (this.mission !== m) {
       this.mission = m;
@@ -138,40 +190,49 @@ export class View {
     for (const h of this.hooks) scene.remove(h);
     const dark = m === Mission.Tunnel || m === Mission.Commando;
     this.helis = []; this.ropes = []; this.hooks = [];
-    for (let i = 0; i < sim.cur[H.helis]; i++) {
-      const h = new Helicopter(m === Mission.Commando ? { ...LIVERIES[2], text: i ? 'KSK 05' : 'KSK 04' } : LIVERIES[i], dark);
-      this.helis.push(h); scene.add(h.root);
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NODES * 6), 3));
-      g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(NODES * 6).map((_, k) => (k % 3 === 2 ? 1 : 0)), 3));
-      const ix: number[] = [];
-      for (let k = 0; k < NODES - 1; k++) ix.push(k * 2, k * 2 + 1, k * 2 + 2, k * 2 + 1, k * 2 + 3, k * 2 + 2);
-      g.setIndex(ix);
-      const r = new THREE.Mesh(g, plain(0xe8892a, 0.8, 0, { side: THREE.DoubleSide, emissive: 0xe8892a, emissiveIntensity: dark ? 0.35 : 0.08 }));
-      r.frustumCulled = false; this.ropes.push(r); scene.add(r);
-      const k = new THREE.Group();
-      k.add(new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.1, 8, 20).rotateX(1.35), plain(0xff5a1f, 0.55, 0, { emissive: 0xff4a10, emissiveIntensity: 0.35 })),
-        new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8).translate(0, 0.42, 0), plain(0x2a2d30, 0.4, 0.8)));
-      if (dark) k.add(glow(0xff8a3a, 1.6));
-      this.hooks.push(k); scene.add(k);
+    for (let i = 0; i < n; i++) {
+      const c = this.craft(i, m === Mission.Commando ? { ...LIVERIES[2], text: i ? 'KSK 05' : 'KSK 04' } : LIVERIES[i], dark);
+      this.helis.push(c.heli); this.ropes.push(c.rope); this.hooks.push(c.hook); scene.add(c.heli.root, c.rope, c.hook);
     }
     const kinds: number[] = [];
     for (let p = 0; p < sim.cur[H.people]; p++) kinds.push(sim.cur[O_PEOPLE + p * PEOPLE_STRIDE + 5]);
     this.crowd.reset(kinds, dark || m === Mission.City);
     for (const g of this.guns) scene.remove(g.root);
-    this.guns = [];
-    for (let i = 0; i < sim.cur[H.guns]; i++) this.guns.push(this.gun(sim.cur[O_GUNS + i * 4], sim.cur[O_GUNS + i * 4 + 1]));
-    for (const j of this.jets) scene.remove(j);
-    this.jets = [];
+    for (let i = 0; i < sim.cur[H.guns]; i++) {
+      const g = (this.gunPool[i] ??= this.gun()); g.root.position.set(sim.cur[O_GUNS + i * 4], sim.cur[O_GUNS + i * 4 + 1], 0); scene.add(g.root);
+    }
+    this.guns = this.gunPool.slice(0, sim.cur[H.guns]);
     // Die Jets schon jetzt bauen: Ihre Geometrie entsteht sonst erst im Flug, wenn sie gerufen werden
-    if (m === Mission.Commando) for (let i = 0; i < 2; i++) { const j = this.jet(); j.visible = false; this.jets.push(j); }
-    this.fx.clear();
+    if (m === Mission.Commando) while (this.jets.length < 2) this.jets.push(this.jet());
+    for (const j of this.jets) j.visible = (j.userData.bomb as THREE.Mesh).visible = false;
+    assignDepth(scene);
+    this.fx.clear(); this.flash.intensity = 0;
     const o = this.target();
     this.fp.set(o.x, o.y, 0); this.lead = 0; this.shake = 0;
-    void mode;
+  }
+  private gunPool: View['guns'] = [];
+  /** Hubschrauber samt Seil und Schlinge; einmal gebaut, bleibt er für alle Level. reset() setzt zurück, was ein Flug an ihm verändert hat */
+  private crafts = new Map<string, { heli: Helicopter; rope: THREE.Mesh; hook: THREE.Group }>();
+  private craft(i: number, l: (typeof LIVERIES)[number], dark: boolean) {
+    const key = `${i}${l.text}${dark}`, have = this.crafts.get(key);
+    if (have) { (have.heli as { reset?: () => void }).reset?.(); return have; }
+    const heli = new Helicopter(l, dark), g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NODES * 6), 3).setUsage(THREE.DynamicDrawUsage));
+    g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(NODES * 6).map((_, k) => (k % 3 === 2 ? 1 : 0)), 3));
+    const ix: number[] = [];
+    for (let k = 0; k < NODES - 1; k++) ix.push(k * 2, k * 2 + 1, k * 2 + 2, k * 2 + 1, k * 2 + 3, k * 2 + 2);
+    g.setIndex(ix);
+    const rope = new THREE.Mesh(g, plain(0xe8892a, 0.8, 0, { side: THREE.DoubleSide, emissive: 0xe8892a, emissiveIntensity: dark ? 0.35 : 0.08 }));
+    rope.frustumCulled = false;
+    const hook = new THREE.Group();
+    hook.add(new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.1, 8, 20).rotateX(1.35), plain(0xff5a1f, 0.55, 0, { emissive: 0xff4a10, emissiveIntensity: 0.35 })),
+      new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8).translate(0, 0.42, 0), plain(0x2a2d30, 0.4, 0.8)));
+    if (dark) hook.add(glow(0xff8a3a, 1.6));
+    const c = { heli, rope, hook }; this.crafts.set(key, c);
+    return c;
   }
 
-  private gun(x: number, y: number) {
+  private gun() {
     const m = plain(0x4c5140, 0.6, 0.3), root = new THREE.Group(), barrel = new THREE.Group();
     const add = (g: THREE.BufferGeometry, p: THREE.Object3D) => { const o = new THREE.Mesh(g, m); o.castShadow = true; p.add(o); };
     add(new THREE.CylinderGeometry(1.7, 2.1, 0.8, 16).translate(0, 0.4, 0), root);
@@ -180,7 +241,7 @@ export class View {
     add(new THREE.BoxGeometry(1.7, 0.9, 1.5), barrel);
     for (const z of [-0.35, 0.35]) add(new THREE.CylinderGeometry(0.1, 0.13, 3.2, 8).rotateZ(-Math.PI / 2).translate(2, 0.05, z), barrel);
     const l = glow(0xff3a20, 1.6); l.position.set(-0.3, 0.8, 0.8); barrel.add(l);
-    root.add(barrel); root.position.set(x, y, 0); this.scene.add(root);
+    root.add(barrel);
     return { root, barrel };
   }
   private jet() {
@@ -219,6 +280,7 @@ export class View {
   /** Ereignisse eines Simulationsschritts in Effekte übersetzen */
   events() {
     const { sim, fx } = this, r = Math.random;
+    if (sim.cur[H.events]) this.meter.note(`Ereignis ${[...Array(sim.cur[H.events]).keys()].map((i) => sim.cur[O_EV + i * 4])}`);
     for (let i = 0; i < sim.cur[H.events]; i++) {
       const o = O_EV + i * 4, k = sim.cur[o], x = sim.cur[o + 1], y = sim.cur[o + 2];
       if (k === Ev.Crash) { fx.explosion(x, y, 1.1); this.flash.position.set(x, y + 2, 8); this.flash.intensity = 4000; this.shake = 1.6; }
@@ -230,10 +292,19 @@ export class View {
     }
   }
 
-  render(dt: number) {
-    const { sim, fx } = this, v = sim.view, c = sim.cur;
-    if (c[H.level] !== this.levelV || c[H.mission] !== this.mission) { this.rebuild(); this.levelV = c[H.level]; this.solidsV = c[H.solids]; }
-    if (c[H.solids] !== this.solidsV) { this.level!.sync(); this.solidsV = c[H.solids]; }
+  /**
+   * live: aus der Bildschleife des Spiels. Nur dann darf das Laden über mehrere Bilder gehen, und nur dann regelt der Takt die
+   * Auflösung. Alle anderen Aufrufer (Rückblick, Bildschirmfoto, Werkzeuge) bekommen sofort ein fertiges Bild.
+   */
+  render(dt: number, live = false) {
+    const { sim, fx } = this, v = sim.view, c = sim.cur, t0 = performance.now(), gap = live && this.last ? t0 - this.last : 0;
+    if (live) {
+      this.last = t0; this.meter.frame(gap, this.js);
+      // Vor dem Zeichnen, denn eine neue Größe löscht das Bild
+      if (dt > 0 && !this.cold && this.auto && !document.hidden && this.gov.frame(gap)) { this.resize(); this.meter.note(`Auflösung ${this.gov.scale}`); }
+    } else this.last = 0;
+    if (this.version !== this.levelV) { this.meter.note('Level'); this.rebuild(); this.levelV = this.version; this.solidsV = c[H.solids]; }
+    if (c[H.solids] !== this.solidsV) { this.level!.sync(); this.solidsV = c[H.solids]; this.meter.note('Hindernisse'); }
     this.time += dt;
     const t = this.time, wind = c[H.wind];
     shared.uTime.value = t % 1000;
@@ -264,11 +335,11 @@ export class View {
     this.cam.rotation.set(-0.075, 0, 0);
     this.cam.updateMatrixWorld();
     const wx = this.weather, wy = c[H.water] > -900 ? c[H.water] : this.mission === Mission.Everest ? this.fp.y - 45 : sim.ground(this.fp.x) - 4;
-    wx.update(dt, c[H.time], wind, this.cam, dist, wy, this.zoom / (this.canvas.height || 600), this.quality);
-    const d = this.sky.u.uLight.value.toArray(), s = this.sun;
+    wx.update(dt, c[H.time], wind, this.cam, dist, wy, this.zoom / tier.px, this.quality);
+    const d = this.sky.u.uLight.value, s = this.sun;
     const sx = Math.round(this.cam.position.x / 2) * 2, sy = Math.round(this.fp.y / 2) * 2;
     s.target.position.set(sx, sy - 8, -12);
-    s.position.set(sx + d[0] * 180, sy - 8 + d[1] * 180, -12 + d[2] * 180);
+    s.position.set(sx + d.x * 180, sy - 8 + d.y * 180, -12 + d.z * 180);
 
     this.level!.update(this.cam, t, wind, this.quality);
     this.dustT += dt; this.smokeT += dt;
@@ -308,13 +379,12 @@ export class View {
       this.guns[i].barrel.rotation.z = a ? c[q + 2] : -0.35;
       if (!a && smoke && Math.random() < 0.6) fx.add({ x: c[q], y: c[q + 1] + 1.5, vy: 4, life: 3, size: 1.4, grow: 2, color: 0x24211f, alpha: 0.5, g: -0.8 });
     }
-    const mt = new THREE.Matrix4(), qn = new THREE.Quaternion(), zAx = new THREE.Vector3(0, 0, 1), one = new THREE.Vector3(1, 1, 1);
     this.shots.count = c[H.shots];
     for (let i = 0; i < c[H.shots]; i++) {
       const q = O_SHOTS + i * 4;
-      this.shots.setMatrixAt(i, mt.compose(new THREE.Vector3(c[q], c[q + 1], 0.5), qn.setFromAxisAngle(zAx, Math.atan2(c[q + 3], c[q + 2])), one));
+      this.shots.setMatrixAt(i, MT.makeRotationZ(Math.atan2(c[q + 3], c[q + 2])).setPosition(c[q], c[q + 1], 0.5));
     }
-    this.shots.instanceMatrix.needsUpdate = true;
+    if (c[H.shots]) { const a = this.shots.instanceMatrix; a.clearUpdateRanges(); a.addUpdateRange(0, c[H.shots] * 16); a.needsUpdate = true; }
     while (this.jets.length < c[H.jets]) this.jets.push(this.jet());
     this.jets.forEach((j, i) => {
       const q = O_JETS + i * 5, on = i < c[H.jets], b = j.userData.bomb as THREE.Mesh;
@@ -338,13 +408,23 @@ export class View {
       const x = this.cam.position.x + (Math.random() - 0.5) * vw * 1.1, y = sim.ground(x);
       if (y > this.cam.position.y - this.zoom * 0.6) fx.add({ x, y: y + 0.1, z: Math.random() * 6 - 3, vx: Math.random() * 2 - 1, vy: 1.6 + Math.random() * 1.4, life: 0.22, size: 0.3, grow: 1.6, color: 0xcfd8e0, alpha: 0.35, g: 9 });
     }
-    fx.update(dt, wind);
-    const hide = [this.fx.points, this.flakes.points, ...this.weather.drops, this.shots];
-    if (this.cold) { this.cold = false; this.warm(hide); }
-    this.level!.lake?.render(this.renderer, this.scene, this.cam, hide, this.quality);
+    fx.dist = dist; fx.update(dt, wind);
+    if (this.cold) {
+      if (live) {
+        if (!this.since) this.since = t0;
+        if (!this.compile() && t0 - this.since < 20000) return;
+      } else this.compile();
+      this.since = 0; this.cold = false; this.warm(this.hide); this.meter.note('Vorwärmen');
+    }
+    // Schatten und Spiegelbild wechseln sich ab: Jedes ist höchstens ein Bild alt, und kein Bild bezahlt beides
+    const odd = live && (this.tick ^= 1) > 0;
+    if (this.quality > 0 && !odd) this.shade.draw();
+    this.level!.lake?.render(this.renderer, this.scene, this.cam, this.hide, this.quality, false, live && !odd);
     this.renderer.render(this.scene, this.cam);
-    this.adapt(dt);
+    this.js = performance.now() - t0;
   }
+  private tick = 0; private last = 0; private js = 0;
+  private hide: THREE.Object3D[] = [];
 
   /** Wie tief stünden die Kufen im Boden? Um so viel federt das Gestell sichtbar ein. */
   private settle(i: number) {
@@ -373,12 +453,6 @@ export class View {
     this.hooks[i].rotation.z = Math.atan2(v[e] - v[e - 4], -(v[e + 1] - v[e - 3]));
     this.hooks[i].children[0].visible = !loaded;
     void l;
-  }
-  /** Schwache Geräte: erst Auflösung, dann Schatten zurücknehmen */
-  private adapt(dt: number) {
-    if (document.hidden || dt > 0.2) return;
-    this.slow = damp(this.slow, dt > 1 / 40 ? 1 : 0, 0.5, dt);
-    if (this.slow > 0.75 && this.quality > 0 && this.auto) { this.slow = 0; this.setQuality(this.quality - 1); }
   }
   auto = true;
   /** Weltpunkt in Bildschirmkoordinaten (0..1) */

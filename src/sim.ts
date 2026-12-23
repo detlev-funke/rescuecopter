@@ -65,7 +65,10 @@ export class Sim {
     const { instance } = await WebAssembly.instantiate(bytes, {});
     return new Sim(instance.exports as unknown as Exports);
   }
+  /** Zählt die Neustarts: Der Levelzähler der Simulation beginnt jedes Mal von vorn und verrät einen anderen Flug nicht */
+  starts = 0;
   start(mission: number, stage: number, mode: number, seed: number) {
+    this.starts++;
     this.x.init(mission, stage, mode, seed);
     this.pull();
     this.prev.set(this.cur);
@@ -108,6 +111,12 @@ export class Sim {
     }
     return r;
   }
+  /** Verschiebung eines bewegten Hindernisses (Stelle in solids()), ohne die ganze Liste neu anzulegen */
+  solidOffset(i: number, to: { x: number; y: number }) {
+    if (this.solidBuf?.buffer !== this.x.memory.buffer) this.solidBuf = new Float32Array(this.x.memory.buffer, this.x.solids_ptr(), MAX_SOLIDS * SOLID_STRIDE);
+    to.x = this.solidBuf[i * SOLID_STRIDE + 7]; to.y = this.solidBuf[i * SOLID_STRIDE + 8];
+  }
+  private solidBuf: Float32Array | null = null;
   pads(): Pad[] {
     const a = new Float32Array(this.x.memory.buffer, this.x.pads_ptr(), 32);
     return Array.from({ length: this.cur[H.nPads] }, (_, i) => ({

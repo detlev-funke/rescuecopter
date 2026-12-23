@@ -40,6 +40,18 @@ npm test        # Physik- und Spieltests, ein Autopilot fliegt die Stufen durch
 - `src/sim.ts` – Brücke zur Simulation. Die Offsets müssen zu `sim/src/lib.rs` passen.
 - `src/net.ts` – Koop über zwei Geräte: Es werden nur Eingaben übertragen, beide Seiten rechnen dasselbe Spiel.
 
+## Flüssig bleiben
+
+Shader übersetzen, Texturen und Puffer anlegen kostet auf dem Handy sofort sichtbare Hänger. Darum entsteht alles beim Laden
+(`View.compile()` und `View.warm()`), im Flug wird nur noch gezeichnet und in vorhandene Puffer geschrieben. Für neue Effekte heißt das:
+
+- Alles beim Laden in die Szene hängen, dann mit `visible`, `count` oder `setDrawRange` steuern. Auflösung und Güte ändern keine Shader (`uTier`).
+- Lichter nie hinzufügen, entfernen oder unsichtbar schalten, nur `intensity = 0`: Ihre Zahl steckt in jedem beleuchteten Shader.
+- Materialien aus `plain()`, `glow()`, `rockMaterial()`, `keep()` teilen sich alle: vor dem Verändern `clone()`. Ein Material nicht zugleich für `Mesh` und `InstancedMesh`.
+- Schattenwerfer bekommen ihr Tiefenmaterial aus `src/gfx/shadow.ts` (`assignDepth`, `casterDepth`).
+
+„Auto“ beginnt am Handy auf Stufe 1, am Rechner auf 2. Im Flug ändert sich nur die Auflösung (`src/gfx/governor.ts`), die Stufe erst beim nächsten Level.
+
 ## Veröffentlichen
 
 `.github/workflows/pages.yml` prüft, testet und baut bei jedem Push. Von `main` aus landet das Spiel danach auf GitHub Pages:

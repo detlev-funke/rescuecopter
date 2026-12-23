@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { anisotropic } from './tier';
 
 /** Kleiner Zufallsgenerator, damit jede Pflanze bei jedem Start gleich aussieht */
 export function rng(seed: number) { let s = seed >>> 0; return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; }
@@ -494,8 +495,11 @@ export function flora(): Flora {
  * Textur zum Atlas. Die Farben bleiben mit der Deckkraft vormultipliziert und unkodiert: So mischt der Filter an
  * Blatträndern richtig und es entstehen keine dunklen Säume; der Shader teilt die Deckkraft wieder heraus.
  */
+let tex: THREE.Texture | null = null;
+/** Eine Textur für alle Missionen, einmal hochgeladen */
 export function floraTexture(f: Flora) {
+  if (tex) return tex;
   const t = new THREE.CanvasTexture(f.canvas);
-  t.premultiplyAlpha = true; t.colorSpace = THREE.NoColorSpace; t.anisotropy = 4; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter;
-  return t;
+  t.premultiplyAlpha = true; t.colorSpace = THREE.NoColorSpace; anisotropic(t, [1, 1, 2]); t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter;
+  return (tex = t);
 }

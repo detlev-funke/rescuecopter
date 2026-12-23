@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { bump, fireGlow, puddles, shared, surface, wx } from './materials';
+import { bump, fireGlow, keep, puddles, shared, surface, wx } from './materials';
+import { lockDepth } from './shadow';
 import { reliefFrag, reliefVert, type Relief } from './terrain-relief';
 
 export type Ground = 'alpine' | 'street' | 'snow' | 'tunnel' | 'desert';
@@ -66,13 +67,14 @@ const FDECL = /* glsl */`uniform sampler2D uNrm; uniform sampler2D uBk; uniform 
  */
 const DETAIL = /* glsl */`
   float up = nd.y, steep = 1.0 - up, wall = smoothstep(0.3, 0.6, steep);
-  vec4 d1 = texture2D(uNoise, vW.xz * 0.071), d2 = texture2D(uNoise, vW.xz * 0.47);
   vec3 px_ = dFdx(vW), py_ = dFdy(vW), mb = vec3(0.0);
   float fp = length(px_) + length(py_), f1 = 1.0 - smoothstep(0.3, 1.0, fp), f2 = 1.0 - smoothstep(0.05, 0.2, fp), mbk = 1.0;
-  // Sparsame Grafikstufe: ohne den Blick von vorn und ohne Körnung in der Normale
+  // Gelesen wird von oben, von vorn oder im Übergang beides; Mip-Stufe vorab, weil in Verzweigungen Ableitungen fehlen
+  float ld = 8.0 + 0.25 * log2(dot(px_, px_) * dot(py_, py_) + 1e-12); vec4 d1 = vec4(0.0), d2 = d1;
+  if (wall < 1.0) { d1 = textureLod(uNoise, vW.xz * 0.071, ld - 3.816) * (1.0 - wall); d2 = textureLod(uNoise, vW.xz * 0.47, ld - 1.089) * (1.0 - wall); }
+  if (wall > 0.0) { vec2 pf = vW.xy + vec2(0.0, 31.0); d1 += textureLod(uNoise, pf * 0.071, ld - 3.816) * wall; d2 += textureLod(uNoise, pf * 0.47, ld - 1.089) * wall; }
+  // Körnung in der Normale: nicht auf der sparsamen Stufe und nicht, wo sie kleiner als ein Bildpunkt ist
   if (TQ > 0.5) {
-    vec2 pf = vW.xy + vec2(0.0, 31.0);
-    d1 = mix(d1, texture2D(uNoise, pf * 0.071), wall); d2 = mix(d2, texture2D(uNoise, pf * 0.47), wall);
     vec3 c1_ = cross(py_, nd), c2_ = cross(nd, px_);
     float hb_ = d1.g * 0.5 * f1 + (d2.a + d2.r * 0.5) * 0.05 * f2, det_ = dot(px_, c1_);
     mb = (dFdx(hb_) * c1_ + dFdy(hb_) * c2_) * (sign(det_) / max(abs(det_), 1e-7));
@@ -178,7 +180,7 @@ const BODY: Record<Ground, string> = {
 /** Boden für gewöhnliche Netze (Tunnelröhre). Das Gelände im Freien hat sein eigenes Material, siehe terrainMaterial. */
 export function groundMaterial(kind: Ground) {
   const r = RELIEF[kind];
-  return surface({ color: r ? HEAD_MESH(r) + BODY[kind] + TAIL(r).replace('normalize(vN)', 'gN') : BASE + BODY[kind] }, { roughness: 1 });
+  return keep(`ground ${kind}`, () => surface({ color: r ? HEAD_MESH(r) + BODY[kind] + TAIL(r).replace('normalize(vN)', 'gN') : BASE + BODY[kind] }, { roughness: 1, side: kind === 'tunnel' ? THREE.DoubleSide : THREE.FrontSide }));
 }
 
 /**
@@ -188,10 +190,10 @@ export function groundMaterial(kind: Ground) {
  */
 export function terrainMaterial(kind: Ground, u: TerrainUniforms) {
   const r = RELIEF[kind], un = u as unknown as Record<string, THREE.IUniform>;
-  const m = surface({ vdecl: VDECL(r), pos: POS(r, true), decl: FDECL, color: HEAD(r) + (r ? '' : BASE.replace('float up = vN.y;', '')) + BODY[kind] + TAIL(r) }, { roughness: 1 }, un);
+  const m = surface({ vdecl: VDECL(r), pos: POS(r, true), decl: FDECL, color: HEAD(r) + (r ? '' : BASE.replace('float up = vN.y;', '')) + BODY[kind] + TAIL(r), matte: 2 }, { roughness: 1 }, un);
   // Das vorberechnete Sonnenlicht kommt hier aus der Textur statt aus einem Attribut
   const d = m as unknown as { defines: Record<string, string> }; d.defines = { ...d.defines, USE_BAKE: '' };
-  const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  const depth = lockDepth(new THREE.MeshDepthMaterial({ colorWrite: false }), THREE.BackSide);
   depth.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, shared, un);
     s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\n${VDECL(r, false)}`).replace('#include <begin_vertex>', `#include <begin_vertex>\n${POS(r, false)}`);

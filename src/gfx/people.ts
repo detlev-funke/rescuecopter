@@ -10,7 +10,10 @@ const limb = (len: number, r: number) => new THREE.CapsuleGeometry(r, len, 3, 8)
 const G = {
   torso: new THREE.CapsuleGeometry(0.19, 0.42, 4, 10).scale(1, 1, 0.8), head: new THREE.SphereGeometry(0.15, 14, 10),
   helmet: new THREE.SphereGeometry(0.18, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.6), arm: limb(0.5, 0.06), leg: limb(0.66, 0.08),
+  chute: new THREE.SphereGeometry(2.3, 20, 8, 0, Math.PI * 2, 0, 1.25), ring: new THREE.TorusGeometry(0.42, 0.09, 8, 20).rotateX(Math.PI / 2), lines: new THREE.BufferGeometry(),
 };
+{ const p: number[] = []; for (let k = 0; k < 8; k++) { const a = (k / 8) * 6.28; p.push(0, 1.4 - 4, 0, Math.cos(a) * 2.18, 0.72, Math.sin(a) * 2.18); } G.lines.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); }
+const mLine = new THREE.LineBasicMaterial({ color: 0xdddddd });
 const mats = new Map<number, THREE.Material>();
 const mat = (c: number) => mats.get(c) ?? (mats.set(c, plain(c, 0.75)), mats.get(c)!);
 
@@ -32,14 +35,10 @@ class Figure {
     if (kind !== Kind.Civil) mk(G.helmet, mat(kind === Kind.Troop ? 0x2b3127 : 0xf6f4ee), 1.64);
     this.aL = mk(G.arm, cm, 1.36, 0.24); this.aR = mk(G.arm, cm, 1.36, -0.24);
     this.lL = mk(G.leg, mat(legs), 0.74, 0.1); this.lR = mk(G.leg, mat(legs), 0.74, -0.1);
-    this.chute = new THREE.Mesh(new THREE.SphereGeometry(2.3, 20, 8, 0, Math.PI * 2, 0, 1.25), plain(0xff6a2a, 0.8, 0, { side: THREE.DoubleSide }));
+    this.chute = new THREE.Mesh(G.chute, plain(0xff6a2a, 0.8, 0, { side: THREE.DoubleSide }));
     this.chute.position.y = 4; this.chute.scale.y = 0.7;
-    const lines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xdddddd }));
-    const p: number[] = [];
-    for (let k = 0; k < 8; k++) { const a = (k / 8) * 6.28; p.push(0, 1.4 - 4, 0, Math.cos(a) * 2.18, 0.72, Math.sin(a) * 2.18); }
-    lines.geometry.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
-    this.chute.add(lines);
-    this.ring = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.09, 8, 20).rotateX(Math.PI / 2), plain(0xff5a1f, 0.6));
+    this.chute.add(new THREE.LineSegments(G.lines, mLine));
+    this.ring = new THREE.Mesh(G.ring, plain(0xff5a1f, 0.6));
     this.ring.position.y = 1.05;
     this.root.add(this.body, this.chute, this.ring);
     this.root.scale.setScalar(S);
@@ -80,8 +79,10 @@ class Figure {
 
 export class Crowd {
   readonly group = new THREE.Group();
-  private figs: Figure[] = [];
+  private figs: Figure[] = []; private key = '';
   reset(kinds: number[], dark: boolean) {
+    const key = `${dark}${kinds}`; if (key === this.key) return;
+    this.key = key;
     this.group.clear();
     this.figs = kinds.map((k, i) => { const f = new Figure(i, k, dark); this.group.add(f.root); return f; });
   }

@@ -33,6 +33,13 @@ varying vec3 vW;
 #if Q > 1
 // uReflP: x Spiegelbild vorhanden, y Tiefenwert -> Anteil des Wegs hinter dem Wasser; uReflS: Bildversatz je Richtungsänderung (x, y), Bildhöhe
 uniform sampler2D uRefl, uReflZ; uniform vec4 uReflP; uniform vec3 uReflS; varying vec4 vRefl;
+// Das Spiegelbild liegt fertig fürs Auge vor (ACES, sRGB). Hier zurück in lineares Licht: Matrizen und Kurve von three.js umgekehrt.
+const mat3 ACES_OUT = mat3(0.64304, 0.05927, 0.00596, 0.31119, 0.93144, 0.06393, 0.04578, 0.00929, 0.93012), ACES_IN = mat3(1.76474, -0.14703, -0.03634, -0.67578, 1.16025, -0.16244, -0.08896, -0.01322, 1.19878);
+vec3 undisplay(vec3 c) {
+  c = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+  vec3 y = clamp(ACES_OUT * c, 0.0, 0.985), a = 1.0 - 0.983729 * y, b = 0.0245786 - 0.4329510 * y, d = -0.000090537 - 0.238081 * y;
+  return max(ACES_IN * ((-b + sqrt(max(b * b - 4.0 * a * d, 0.0))) / (2.0 * a)), 0.0) * (0.6 / uTier.y);
+}
 #endif
 
 float h1(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
@@ -157,6 +164,7 @@ void main() {
     // Kleine Wellen kippen die Spiegelung fast nur in der Höhe: daher die senkrechten Schlieren
     float sp = 2.0 * sig * uReflS.y * att, lod = log2(max(sp * uReflS.z * 0.8, 1.35));
     rc = textureLod(uRefl, uv, lod).rgb * 0.5 + textureLod(uRefl, uv + vec2(0.0, sp), lod + 0.6).rgb * 0.25 + textureLod(uRefl, uv - vec2(0.0, sp * 0.6), lod).rgb * 0.25;
+    rc = undisplay(rc);
   } else
   #endif
   rc = scenery(R, q, sig, E);

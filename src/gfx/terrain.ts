@@ -6,6 +6,7 @@ import { MOODS } from './sky';
 import { carve } from './terrain-erode';
 import { ReliefCPU } from './terrain-relief';
 import { Shape, ZF } from './terrain-shape';
+import { tier } from './tier';
 
 export { ZF };
 
@@ -19,6 +20,14 @@ const N = 16, C0 = 0.125, LMAX = 7, MAXI = 4096;
 const TAU = [9, 7, 5.5], KMAX = [100, 150, 210], KMIN = 4.25 * N;
 /** Was hinter dieser Tiefe liegt, erreicht die Schattenkarte nicht mehr */
 const NEAR = -100;
+
+/** Materialien und deren Uniforms je Landschaft. Sie bleiben über die Level hinweg bestehen, getauscht werden nur die Texturen */
+type Look = { u: TerrainUniforms; ur: TerrainUniforms; main: ReturnType<typeof terrainMaterial>; mirror: ReturnType<typeof terrainMaterial> };
+const looks: (Look | undefined)[] = [];
+function look(m: number): Look {
+  const u: TerrainUniforms = looks[m]?.u ?? { uHgt: { value: null }, uNrm: { value: null }, uBk: { value: null }, uTer: { value: new THREE.Vector4() }, uLod: { value: new THREE.Vector4() } }, ur = { ...u, uLod: { value: new THREE.Vector4() } };
+  return (looks[m] ??= { u, ur, main: terrainMaterial(GROUNDS[m], u), mirror: terrainMaterial(GROUNDS[m], ur) });
+}
 
 /**
  * Gelände einer Mission. In der Spielebene (z von -4 bis 4) folgt es exakt dem Boden der Simulation,
@@ -43,16 +52,13 @@ export class Terrain {
   private rel: ReliefCPU | null = null;
   /** Kleinste und größte Höhe je Kachel aller Stufen, zum Aussortieren außerhalb des Bildes */
   private pyr: { w: number; h: number; mn: Float32Array; mx: Float32Array }[] = [];
-  private u: TerrainUniforms = {
-    uHgt: { value: null }, uNrm: { value: null }, uBk: { value: null }, uTer: { value: new THREE.Vector4() }, uLod: { value: new THREE.Vector4() },
-  };
+  private u: TerrainUniforms;
   /** Wie u, aber mit eigenen Detailstufen für die Spiegelung */
-  private ur: TerrainUniforms = { ...this.u, uLod: { value: new THREE.Vector4() } };
-  private mats: { material: THREE.Material; depth: THREE.Material }[] = [];
+  private ur: TerrainUniforms;
   /** Kachelsätze: nah (wirft Schatten), fern, Spiegelung */
-  private sets: THREE.Mesh<THREE.InstancedBufferGeometry>[] = [];
+  private sets: THREE.Mesh<THREE.InstancedBufferGeometry>[] = []; private tex: THREE.Texture[] = [];
   private tiles = [new Float32Array(MAXI * 4), new Float32Array(MAXI * 4), new Float32Array(MAXI * 4)]; private count = [0, 0, 0];
-  private range = new Float32Array(LMAX + 1); private cap = 0; private k = 0; private pxH = 0; private mirror = false;
+  private range = new Float32Array(LMAX + 1); private cap = 0; private k = 0; private mirror = false;
   /** Kamera des laufenden Bildes: Ort, Neigung, halbe Öffnung */
   private c = { x: 0, y: 0, z: 0, s: 0, c: 1, tx: 1, ty: 1, near: 1 };
   private water: number;
@@ -60,6 +66,7 @@ export class Terrain {
   constructor(private sim: Sim, readonly mission: number, private pads: Pad[], _material?: THREE.Material) {
     const t = performance.now();
     this.water = sim.cur[H.water] > -900 ? sim.cur[H.water] : NaN;
+    const l = look(mission); this.u = l.u; this.ur = l.ur;
     this.shape = new Shape(sim, mission, pads);
     this.build(mission);
     this.stats.build = performance.now() - t;
@@ -208,7 +215,7 @@ export class Terrain {
     }
     const tex = (data: Float32Array | Uint8Array, fmt: THREE.PixelFormat, type: THREE.TextureDataType, filter: THREE.MagnificationTextureFilter) => {
       const t = new THREE.DataTexture(data, nx, nz, fmt, type);
-      t.minFilter = t.magFilter = filter; t.needsUpdate = true;
+      t.minFilter = t.magFilter = filter; t.needsUpdate = true; this.tex.push(t);
       return t;
     };
     this.u.uHgt.value = tex(hg, THREE.RGFormat, THREE.FloatType, THREE.NearestFilter);
@@ -242,23 +249,21 @@ export class Terrain {
     for (let i = 0; i < v; i++) for (let j = 0; j < v; j++) { pos.set([i, 0, j], (i * v + j) * 3); nor[(i * v + j) * 3 + 1] = 1; }
     for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) { const p = i * v + j; idx.push(p, p + 1, p + v, p + 1, p + v + 1, p + v); }
     const pa = new THREE.BufferAttribute(pos, 3), na = new THREE.BufferAttribute(nor, 3), ia = new THREE.BufferAttribute(new Uint16Array(idx), 1);
-    const size = new THREE.Vector2();
     // Drei Sätze Kacheln: 0 nah, 1 fern, 2 für die Spiegelung im See. Jeder zeichnet sich nur in seinem Durchgang:
     // der dritte, wenn die Kamera unter dem Wasserspiegel steht (so rendert Water das Spiegelbild), sonst die ersten beiden.
     for (let k = 0; k < (Number.isNaN(this.water) ? 2 : 3); k++) {
-      const u = k < 2 ? this.u : this.ur, { material, depth } = k === 1 ? this.mats[0] : terrainMaterial(GROUNDS[m], u);
-      if (k !== 1) this.mats.push({ material, depth });
+      const { material, depth } = k < 2 ? look(m).main : look(m).mirror;
       const g = new THREE.InstancedBufferGeometry();
       g.setAttribute('position', pa); g.setAttribute('normal', na); g.setIndex(ia);
       const t = new THREE.InstancedBufferAttribute(this.tiles[k], 4); t.setUsage(THREE.DynamicDrawUsage);
       g.setAttribute('aTile', t); g.instanceCount = 0;
       const o = new THREE.Mesh(g, material);
       o.frustumCulled = false; o.receiveShadow = true; o.customDepthMaterial = depth;
-      o.onBeforeRender = (r, _s, cam) => {
+      // Das Ferne zuletzt: Bäume und nahe Hänge verdecken dann schon einen guten Teil davon
+      o.renderOrder = k === 0 ? 1 : 4;
+      o.onBeforeRender = (_r, _s, cam) => {
         const main = !(cam.matrixWorld.elements[13] < this.water);
         g.instanceCount = main === k < 2 ? this.count[k] : 0;
-        // Die Bildhöhe in Pixeln bestimmt die Detailstufen; update() bekommt sie nicht, also hier abgreifen
-        if (main && !r.getRenderTarget()) this.pxH = r.getDrawingBufferSize(size).y;
       };
       o.onBeforeShadow = () => { g.instanceCount = this.count[k]; };
       this.group.add(o); this.sets.push(o);
@@ -269,16 +274,14 @@ export class Terrain {
     this.sets[0].geometry.addEventListener('dispose', () => this.free());
   }
   private free() {
-    for (const k of ['uHgt', 'uNrm', 'uBk'] as const) { this.u[k].value?.dispose(); this.u[k].value = null; }
-    for (const m of this.mats) { m.material.dispose(); m.depth.dispose(); }
-    this.mats = [];
+    for (const t of this.tex) t.dispose();
   }
   dispose() { for (const o of this.sets) o.geometry.dispose(); }
 
   /** Einmal pro Bild: Kacheln nach Tiefe und Bildausschnitt wählen */
   update(cam: THREE.PerspectiveCamera, quality: number) {
     const ty = Math.tan((cam.fov * Math.PI) / 360), c = this.c;
-    const px = this.pxH || innerHeight * Math.min(devicePixelRatio, [1, 1.5, 2][quality] ?? 1.5);
+    const px = tier.px;
     // Reichweite je Maschenweite: so weit darf eine Masche entfernt sein, bis sie kleiner als das Ziel erscheint.
     // Die Untergrenze hält die Übergangszone breiter als eine Kachel, sonst passen die Stufen nicht aneinander.
     const k = Math.max(Math.min(px / (2 * ty) / (TAU[quality] ?? TAU[1]), KMAX[quality] ?? KMAX[1]), KMIN);

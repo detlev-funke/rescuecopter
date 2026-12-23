@@ -257,7 +257,8 @@ function arrow(i: number, on: boolean) {
 function frame(now: number) {
   requestAnimationFrame(frame);
   const was = last, dt = Math.min(0.1, (now - last) / 1000); last = now;
-  const run = playing ? !paused || !!link : true;
+  // Solange die Grafik noch lädt, wartet das Spiel; zu zweit nicht, dort gibt der Partner den Takt vor
+  const run = (playing ? !paused || !!link : true) && (view.ready || !!link);
   if (run) {
     acc = Math.min(acc + dt, 0.15);
     while (acc >= 1 / 60) {
@@ -269,7 +270,8 @@ function frame(now: number) {
   }
   if (reporter.open) { view.render(reporter.frame(dt)); return; }
   if (playing && run) reporter.frameTime(now - was);
-  view.render(run ? dt : 0);
+  view.render(run ? dt : 0, true);
+  if (view.ready) $('load')?.remove();
   if (playing) hud();
 }
 
@@ -336,7 +338,7 @@ function seg(id: string, get: () => string, set: (v: string) => void) {
   const draw = () => bs.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === get())));
   bs.forEach((b) => (b.onclick = () => { set(b.dataset.v!); save(); draw(); })); draw();
 }
-function applyGfx() { view.auto = store.gfx === 'auto'; view.setQuality(store.gfx === 'auto' ? 2 : Number(store.gfx)); }
+function applyGfx() { view.auto = store.gfx === 'auto'; view.setQuality(Number(store.gfx) || 0); }
 function drawCoop() {
   $('coopModes').replaceChildren(...MODES.map((m) => {
     const b = document.createElement('button'), t = document.createElement('b'), s = document.createElement('span');
@@ -402,7 +404,6 @@ async function boot() {
   bind(); attract(); drawMenu();
   Object.assign(window, { rescuecopter: { sim, view, begin, reporter, state: () => ({ playing, paused, mission, mode, linked: !!link }) } });
   last = performance.now(); requestAnimationFrame(frame);
-  $('load').remove();
   const j = location.hash.match(/#j=([\w-]+)/);
   if (j) { history.replaceState(null, '', location.pathname); join(j[1]); }
   $('version').textContent = `Version ${BUILD.split('/')[0]}`;

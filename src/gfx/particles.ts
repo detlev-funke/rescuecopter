@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { tier } from './tier';
 
 const MAX = 1400;
 export interface Spawn {
@@ -6,30 +7,36 @@ export interface Spawn {
   color: number; alpha?: number; add?: number; drag?: number; g?: number;
 }
 
-/** Ein einziger Punktwolken-Puffer für Staub, Rauch, Feuer und Funken. */
+/** Je Grafikstufe: wie viele Teilchen, Anteil bei Explosionen, und wie oft sie zusammen das Bild höchstens füllen dürfen */
+const COUNT = [500, 900, MAX], SHARE = [0.5, 0.75, 1], FILL = [0.7, 1.3, 2.2];
+/** Werte je Teilchen: Ort, Geschwindigkeit, Rest- und Lebenszeit, Größe, Wachstum, Farbe, Deckkraft, Leuchten, Bremsung, Schwerkraft */
+const W = 17;
+
+/** Ein einziger Punktwolken-Puffer für Staub, Rauch, Feuer und Funken. Die lebenden Teilchen stehen lückenlos vorn, nur sie werden hochgeladen. */
 export class Particles {
   readonly points: THREE.Points;
-  private d = new Float32Array(MAX * 16);
+  private d = new Float32Array(MAX * W);
   private pos = new Float32Array(MAX * 3);
   private col = new Float32Array(MAX * 4);
   private siz = new Float32Array(MAX * 2);
-  private head = 0;
-  private geo = new THREE.BufferGeometry();
+  private n = 0; private over = 0;
+  private geo = new THREE.BufferGeometry(); private at: THREE.BufferAttribute[] = [];
   private c = new THREE.Color();
-  readonly u = { px: { value: 400 }, light: { value: new THREE.Color(1, 1, 1) } };
+  /** px: Bildpunkte je Meter in 1 m Abstand; top: größter Durchmesser in Bildpunkten; fit: Verkleinerung, wenn zu viel Fläche zusammenkommt */
+  readonly u = { px: { value: 400 }, top: { value: 260 }, fit: { value: 1 }, light: { value: new THREE.Color(1, 1, 1) } };
+  /** Abstand der Spielebene von der Kamera und Bildfläche in Punkten, für die Schätzung der überdeckten Fläche */
+  dist = 100; area = 1e6;
 
   constructor() {
-    this.geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage));
-    this.geo.setAttribute('aCol', new THREE.BufferAttribute(this.col, 4).setUsage(THREE.DynamicDrawUsage));
-    this.geo.setAttribute('aSiz', new THREE.BufferAttribute(this.siz, 2).setUsage(THREE.DynamicDrawUsage));
+    for (const [k, a, n] of [['position', this.pos, 3], ['aCol', this.col, 4], ['aSiz', this.siz, 2]] as const) { const b = new THREE.BufferAttribute(a, n); b.setUsage(THREE.DynamicDrawUsage); this.geo.setAttribute(k, b); this.at.push(b); }
     const m = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, uniforms: this.u,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendEquation: THREE.AddEquation,
-      vertexShader: `attribute vec4 aCol; attribute vec2 aSiz; varying vec4 c; varying float ad; uniform float px;
+      vertexShader: `attribute vec4 aCol; attribute vec2 aSiz; varying vec4 c; varying float ad; uniform float px, top, fit;
         void main(){ c = aCol; ad = aSiz.y; vec4 m = modelViewMatrix * vec4(position,1.0); gl_Position = projectionMatrix * m;
-          gl_PointSize = aSiz.x <= 0.0 ? 0.0 : clamp(aSiz.x * px / -m.z, 1.0, 260.0); }`,
+          gl_PointSize = clamp(aSiz.x * fit * px / -m.z, 1.0, top); }`,
       fragmentShader: `varying vec4 c; varying float ad; uniform vec3 light;
-        void main(){ vec2 q = gl_PointCoord - 0.5; float r = length(q) * 2.0; float a = smoothstep(1.0, 0.1, r) * c.a;
+        void main(){ vec2 q = gl_PointCoord - 0.5; float r = length(q) * 2.0; if (r > 1.0) discard; float a = smoothstep(1.0, 0.1, r) * c.a;
           vec3 k = c.rgb * mix(light * (0.8 - q.y * 0.7), vec3(1.6), ad);
           gl_FragColor = vec4(k * a, a * (1.0 - ad));
           #include <tonemapping_fragment>
@@ -39,45 +46,51 @@ export class Particles {
     this.points = new THREE.Points(this.geo, m);
     this.points.frustumCulled = false;
     this.points.renderOrder = 20;
+    this.geo.setDrawRange(0, 0);
   }
   add(s: Spawn) {
-    const o = this.head * 16, d = this.d;
-    this.head = (this.head + 1) % MAX;
-    this.c.set(s.color);
-    d.set([s.x, s.y, s.z ?? 0, s.vx ?? 0, s.vy ?? 0, s.vz ?? 0, s.life, s.life, s.size, s.grow ?? 0, this.c.r, this.c.g, this.c.b, s.alpha ?? 1, s.add ?? 0, s.drag ?? 0.6], o);
-    this.gr[o / 16] = s.g ?? 0;
+    // Voll: reihum die ältesten ersetzen
+    const cap = COUNT[tier.q], i = this.n < cap ? this.n++ : (this.over = (this.over + 1) % cap), o = i * W, d = this.d, c = this.c.set(s.color);
+    d[o] = s.x; d[o + 1] = s.y; d[o + 2] = s.z ?? 0; d[o + 3] = s.vx ?? 0; d[o + 4] = s.vy ?? 0; d[o + 5] = s.vz ?? 0; d[o + 6] = d[o + 7] = s.life;
+    d[o + 8] = s.size; d[o + 9] = s.grow ?? 0; d[o + 10] = c.r; d[o + 11] = c.g; d[o + 12] = c.b; d[o + 13] = s.alpha ?? 1; d[o + 14] = s.add ?? 0; d[o + 15] = s.drag ?? 0.6; d[o + 16] = s.g ?? 0;
   }
-  private gr = new Float32Array(MAX);
-  clear() { this.d.fill(0); }
+  clear() { this.n = 0; this.geo.setDrawRange(0, 0); }
   update(dt: number, wind: number) {
-    const { d, pos, col, siz } = this;
-    for (let i = 0; i < MAX; i++) {
-      const o = i * 16;
-      if (d[o + 6] <= 0) { siz[i * 2] = 0; continue; }
-      d[o + 6] -= dt;
+    const { d, pos, col, siz } = this, px = this.u.px.value / this.dist, top = this.u.top.value;
+    let n = 0, fill = 0;
+    for (let i = 0; i < this.n; i++) {
+      const a = i * W;
+      if ((d[a + 6] -= dt) <= 0) continue;
+      const o = n * W;
+      if (o !== a) d.copyWithin(o, a, a + W);
       const k = Math.exp(-d[o + 15] * dt), w = d[o + 15] > 0.3 ? wind : 0;
-      d[o + 3] = w + (d[o + 3] - w) * k; d[o + 4] = d[o + 4] * k - this.gr[i] * dt; d[o + 5] *= k;
+      d[o + 3] = w + (d[o + 3] - w) * k; d[o + 4] = d[o + 4] * k - d[o + 16] * dt; d[o + 5] *= k;
       d[o] += d[o + 3] * dt; d[o + 1] += d[o + 4] * dt; d[o + 2] += d[o + 5] * dt;
       d[o + 8] += d[o + 9] * dt;
-      const t = Math.max(0, d[o + 6] / d[o + 7]);
-      pos[i * 3] = d[o]; pos[i * 3 + 1] = d[o + 1]; pos[i * 3 + 2] = d[o + 2];
-      col[i * 4] = d[o + 10]; col[i * 4 + 1] = d[o + 11]; col[i * 4 + 2] = d[o + 12];
-      col[i * 4 + 3] = d[o + 13] * Math.min(1, t * 2.2) * Math.min(1, (1 - t) * 8 + 0.25);
-      siz[i * 2] = d[o + 8]; siz[i * 2 + 1] = d[o + 14];
+      const t = Math.max(0, d[o + 6] / d[o + 7]), s = Math.min(top, d[o + 8] * px);
+      fill += s * s;
+      pos[n * 3] = d[o]; pos[n * 3 + 1] = d[o + 1]; pos[n * 3 + 2] = d[o + 2];
+      col[n * 4] = d[o + 10]; col[n * 4 + 1] = d[o + 11]; col[n * 4 + 2] = d[o + 12];
+      col[n * 4 + 3] = d[o + 13] * Math.min(1, t * 2.2) * Math.min(1, (1 - t) * 8 + 0.25);
+      siz[n * 2] = d[o + 8]; siz[n * 2 + 1] = d[o + 14];
+      n++;
     }
-    for (const n of ['position', 'aCol', 'aSiz']) (this.geo.attributes[n] as THREE.BufferAttribute).needsUpdate = true;
+    this.n = n; this.geo.setDrawRange(0, n);
+    this.u.fit.value = Math.min(1, Math.sqrt((FILL[tier.q] * this.area) / (fill * 0.785 + 1)));
+    if (n) for (const a of this.at) { a.clearUpdateRanges(); a.addUpdateRange(0, n * a.itemSize); a.needsUpdate = true; }
   }
   explosion(x: number, y: number, k = 1) {
-    const r = Math.random;
-    for (let i = 0; i < 46 * k; i++) {
+    // Weniger, dafür größere Teilchen auf den sparsamen Stufen
+    const r = Math.random, m = SHARE[tier.q] * k, b = k / Math.sqrt(SHARE[tier.q]);
+    for (let i = 0; i < 46 * m; i++) {
       const a = r() * 6.28, v = (4 + r() * 17) * k;
-      this.add({ x, y, z: r() * 2 - 1, vx: Math.cos(a) * v, vy: Math.sin(a) * v + 4, vz: r() * 8 - 4, life: 0.45 + r() * 0.75, size: 2.4 * k, grow: 5, color: [0xffd27a, 0xff8a2a, 0xff4a12][(r() * 3) | 0], alpha: 0.85, add: 0.9, drag: 2.4 });
+      this.add({ x, y, z: r() * 2 - 1, vx: Math.cos(a) * v, vy: Math.sin(a) * v + 4, vz: r() * 8 - 4, life: 0.45 + r() * 0.75, size: 2.4 * b, grow: 5, color: [0xffd27a, 0xff8a2a, 0xff4a12][(r() * 3) | 0], alpha: 0.85, add: 0.9, drag: 2.4 });
     }
-    for (let i = 0; i < 34 * k; i++) {
+    for (let i = 0; i < 34 * m; i++) {
       const a = r() * 6.28, v = (2 + r() * 8) * k;
-      this.add({ x, y, z: r() * 3 - 1.5, vx: Math.cos(a) * v, vy: Math.sin(a) * v + 5, life: 1.8 + r() * 2.6, size: 3 * k, grow: 3.2, color: r() > 0.5 ? 0x2a2624 : 0x47403c, alpha: 0.62, drag: 1.1, g: -1.4 });
+      this.add({ x, y, z: r() * 3 - 1.5, vx: Math.cos(a) * v, vy: Math.sin(a) * v + 5, life: 1.8 + r() * 2.6, size: 3 * b, grow: 3.2, color: r() > 0.5 ? 0x2a2624 : 0x47403c, alpha: 0.62, drag: 1.1, g: -1.4 });
     }
-    for (let i = 0; i < 40 * k; i++) {
+    for (let i = 0; i < 40 * m; i++) {
       const a = r() * 6.28, v = 10 + r() * 26;
       this.add({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v + 6, vz: r() * 12 - 6, life: 0.7 + r() * 1.3, size: 0.42, color: 0xffb347, add: 1, drag: 0.2, g: 16 });
     }

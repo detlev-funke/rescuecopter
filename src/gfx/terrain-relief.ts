@@ -1,3 +1,5 @@
+import { GRAD } from './noise';
+
 /**
  * Feinrelief des Geländes: Rinnen und Grate, Buckel, Steine, an Steilwänden dazu Schichtstufen. Dieselbe Formel läuft
  * dreimal: im Vertexshader als echte Verschiebung, im Fragmentshader als Normale und hier auf der CPU für at() und das
@@ -45,14 +47,15 @@ float terrRelief(vec2 P, float cell, float y, float g) {
  */
 export const reliefFrag = (r: Relief) => /* glsl */`
   const vec2 E = vec2(1.5 / 256.0, 0.0);
-  vec2 ua = P * ${f(FA)}; vec4 n0 = texture2D(uNoise, ua);
-  vec2 ub = P * ${f(FB)} + n0.rg * ${f(WB)}; vec4 n1 = texture2D(uNoise, ub);
-  vec2 uc = P * ${f(FC)} + n1.gr * ${f(WC)}; vec4 n2 = texture2D(uNoise, uc);
-  vec2 gA = vec2(texture2D(uNoise, ua + E.xy).b, texture2D(uNoise, ua + E.yx).b) - n0.b;
-  vec2 gB = vec2(texture2D(uNoise, ub + E.xy).b, texture2D(uNoise, ub + E.yx).b) - n1.b;
-  // Das Gefälle des feinsten Maßstabs kostet zwei Zugriffe je Pixel; die sparsame Stufe (TQ = 0) lässt es weg
+  // Mip-Stufe einmal für alle: Mittel aus beiden Bildrichtungen, ohne gerichtete Filterung
+  float lp = 8.0 + 0.25 * log2(dot(dFdx(P), dFdx(P)) * dot(dFdy(P), dFdy(P)) + 1e-12);
+  vec2 ua = P * ${f(FA)}; vec4 n0 = textureLod(uNoise, ua, lp + ${f(Math.log2(FA))});
+  vec2 ub = P * ${f(FB)} + n0.rg * ${f(WB)}; vec4 n1 = textureLod(uNoise, ub, lp + ${f(Math.log2(FB))});
+  vec2 uc = P * ${f(FC)} + n1.gr * ${f(WC)}; float lc = lp + ${f(Math.log2(FC))}; vec4 n2 = textureLod(uNoise, uc, lc);
+  vec2 gA = (textureLod(uGrad, ua, lp + ${f(Math.log2(FA))}).rg - 0.5) * ${f(GRAD)}, gB = (textureLod(uGrad, ub, lp + ${f(Math.log2(FB))}).rg - 0.5) * ${f(GRAD)};
+  // Das Gefälle des feinsten Maßstabs nur, solange ein Bildpunkt es auflöst, und nicht auf der sparsamen Stufe (TQ = 0)
   vec2 gC = vec2(0.0);
-  if (TQ > 0.5) gC = vec2(texture2D(uNoise, uc + E.xy).r, texture2D(uNoise, uc + E.yx).r) - n2.r;
+  if (TQ > 0.5 && lc < 5.0) gC = (textureLod(uGrad, uc, lc).ba - 0.5) * ${f(GRAD)};
   float az = abs(P.y);
   const vec3 RL = vec3(${f(RAMP[0] - 4)}, ${f(RAMP[1] - 4)}, ${f(RAMP[2] - 4)});
   vec3 rt = clamp((az - 4.0) / RL, 0.0, 1.0), rw = rt * rt * (3.0 - 2.0 * rt);

@@ -145,7 +145,7 @@ export class Reporter {
     return {
       v: 1, at: this.at, build: BUILD, wrong: this.text('repWrong'), want: this.text('repWant'),
       flight: r ? await r.flight.pack(this.sum, mark) : null,
-      screen: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio, focus: v.focus, quality: v.gfxLevel, steer: i.steer, coop: i.coop, app: matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches, preview: PREVIEW, ua: navigator.userAgent, gpu: String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER)) },
+      screen: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio, focus: v.focus, quality: v.gfxLevel, auto: v.auto, scale: v.scale, perf: v.meter.summary(), steer: i.steer, coop: i.coop, app: matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches, preview: PREVIEW, ua: navigator.userAgent, gpu: String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER)) },
       frames: this.frames, touches: this.touches.filter((q) => (q[0] as number) >= (r?.from ?? 0)), errors: this.errors,
       shot: this.shot,
     };

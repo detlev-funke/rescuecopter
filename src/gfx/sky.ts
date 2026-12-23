@@ -23,13 +23,10 @@ export class Sky {
     uDisc: { value: new THREE.Color() }, uSunTrue: { value: new THREE.Vector3() }, uStars: { value: 0 }, uMoon: { value: 0 },
     uLight: { value: new THREE.Vector3(0, 1, 0) }, uSpot: { value: new THREE.Color() },
   };
-  private dome = new THREE.Scene();
-  private pmrem: THREE.PMREMGenerator;
-  private env: THREE.WebGLRenderTarget | null = null;
 
-  constructor(renderer: THREE.WebGLRenderer) {
+  constructor() {
     const mat = new THREE.ShaderMaterial({
-      uniforms: this.u, depthWrite: false, depthTest: false,
+      uniforms: this.u, depthWrite: false,
       vertexShader: `varying vec3 vDir;
         void main(){ gl_Position = vec4(position.xy, 1.0, 1.0); vec4 v = inverse(projectionMatrix) * vec4(position.xy, 1.0, 1.0); vDir = (v.xyz / v.w) * mat3(viewMatrix); }`,
       fragmentShader: ATMO + /* glsl */`
@@ -89,30 +86,41 @@ export class Sky {
     });
     this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
     this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = -100;
-    // Kuppel mit demselben Himmel (ohne Überhöhung) als Quelle für Spiegelungen
-    const dm = new THREE.ShaderMaterial({
-      side: THREE.BackSide, uniforms: this.u,
-      vertexShader: 'varying vec3 d; void main(){ d = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-      fragmentShader: ATMO + `varying vec3 d; uniform vec3 uCloudLit, uCloudDark, uLight, uSpot;
-        void main(){ vec3 n = normalize(d); vec3 c = skyBase(n);
-          float cl = uCloud.x * smoothstep(-0.02, 0.3, n.y) * (0.55 + 0.45 * sin(n.x * 9.0 + n.z * 7.0) * sin(n.z * 11.0));
-          c = mix(c, mix(uCloudDark, uCloudLit, 0.55), clamp(cl, 0.0, 0.92));
-          c = mix(c, uHor * 0.2, smoothstep(0.02, -0.25, n.y)); c += uSpot * pow(max(dot(n, uLight), 0.0), 60.0);
-          gl_FragColor = vec4(c, 1.0); }`,
-    });
-    this.dome.add(new THREE.Mesh(new THREE.SphereGeometry(10, 32, 16), dm));
-    this.pmrem = new THREE.PMREMGenerator(renderer);
+    // Zuletzt von allem Undurchsichtigen, ganz hinten in der Tiefe: gerechnet wird nur, wo der Himmel zu sehen ist
+    this.mesh.renderOrder = 90;
   }
-  /** Spiegelungen an den aktuellen Himmel anpassen (kostet ein paar Millisekunden, nur bei Wetterwechsel) */
-  bake(scene: THREE.Scene) {
-    const old = this.env;
-    // 128 statt 256 Pixel Kantenlänge: ein Viertel der Arbeit bei jedem Wetterwechsel, an den matten Flächen nicht zu sehen
-    this.env = this.pmrem.fromScene(this.dome, 0.02, 0.1, 100, { size: 128 });
-    scene.environment = this.env.texture;
-    old?.dispose();
+  /**
+   * Licht des ganzen Himmels als Mittelwert und Gefälle, je Bild aus den Farben des Himmels gerechnet statt gebacken: Zenit,
+   * Horizont, Wolken und Boden hängen nur von der Höhe ab, ihr Anteil steht in ZONE; Sonne und Schein kommen als Keulen dazu.
+   */
+  light(strength: number) {
+    const { uZen, uHor, uGlow, uSkySun, uCloud, uEnv, uEnvC } = shared, E = uEnv.value, k = uCloud.value.x, [e0, ex, ey, ez] = E;
+    const cl = uEnvC.value, d = this.u.uCloudDark.value, l = this.u.uCloudLit.value;
+    cl.set(d.r + (l.r - d.r) * 0.55, d.g + (l.g - d.g) * 0.55, d.b + (l.b - d.b) * 0.55, k * 0.55);
+    const mean = (o: THREE.Vector3, i: number, f: number) => {
+      const z = f * (ZONE[i] - k * ZONE[i + 6]), h = f * (ZONE[i + 2] - k * ZONE[i + 8] + ZONE[i + 4]), c = f * k * (ZONE[i + 6] + ZONE[i + 8]);
+      o.set(uZen.value.r * z + uHor.value.r * h + cl.x * c, uZen.value.g * z + uHor.value.g * h + cl.y * c, uZen.value.b * z + uHor.value.b * h + cl.z * c);
+    };
+    mean(e0, 0, 1); mean(ey, 1, 2); ex.set(0, 0, 0); ez.set(0, 0, 0);
+    const lobe = (c: THREE.Color, w: number, v: THREE.Vector3) => {
+      e0.x += c.r * w; e0.y += c.g * w; e0.z += c.b * w;
+      ex.x += c.r * w * 2 * v.x; ex.y += c.g * w * 2 * v.x; ex.z += c.b * w * 2 * v.x; ey.x += c.r * w * 2 * v.y; ey.y += c.g * w * 2 * v.y; ey.z += c.b * w * 2 * v.y;
+      ez.x += c.r * w * 2 * v.z; ez.y += c.g * w * 2 * v.z; ez.z += c.b * w * 2 * v.z;
+    };
+    lobe(uGlow.value, 0.0153, uSkySun.value); lobe(this.u.uSpot.value, 0.0082, this.u.uLight.value);
+    shared.uEnvI.value = strength;
   }
 }
+
+/** Je Größe zwei Zahlen, Mittel über die Kugel und Mittel mal Höhe: Zenit, Horizont, Boden (in Horizontfarbe), dann was Wolken von Zenit und Horizont verdecken */
+const ZONE = (() => {
+  const r = new Float64Array(10), n = 256, st = THREE.MathUtils.smoothstep;
+  for (let i = 0; i < n; i++) {
+    const y = ((i + 0.5) / n) * 2 - 1, k = Math.exp(-Math.max(y, 0) * 4.2), g = 1 - st(y, -0.25, 0.02), c = 0.55 * st(y, -0.02, 0.3) * (1 - g);
+    [(1 - k) * (1 - g), k * (1 - g), 0.2 * g, (1 - k) * c, k * c].forEach((v, q) => { r[q * 2] += v / n; r[q * 2 + 1] += (v * y) / n; });
+  }
+  return r;
+})();
 
 const D = Math.PI / 180;
 /** Himmelsrichtung im überhöhten Raum und die dazu passende echte Blickrichtung */

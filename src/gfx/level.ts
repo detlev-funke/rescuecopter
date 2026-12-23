@@ -2,13 +2,15 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { H, K, Mission, PAD_BASE, PAD_FUEL, PAD_LZ, type Pad, type Sim, type Solid } from '../sim';
 import { groundMaterial, type Ground } from './ground';
-import { concreteMaterial, facadeMaterial, plain, rockMaterial } from './materials';
+import { concreteMaterial, facadeMaterial, keep, plain, rockMaterial } from './materials';
 import { iceTower, rockNeedle, setRockQuality, tunnelPillar } from './rocks';
 import { fbm2 } from './noise';
 import { Terrain, ZF } from './terrain';
 import { Vegetation } from './vegetation';
 import { Lake } from './water';
 import { glow } from './helicopter';
+import { glowField } from './glows';
+import { assignDepth } from './shadow';
 
 const KIND: Ground[] = ['alpine', 'street', 'snow', 'tunnel', 'desert'];
 
@@ -42,7 +44,10 @@ function lattice(x0: number, y0: number, x1: number, y1: number, w: number, d: n
   return m;
 }
 
+const padTex = new Map<string, THREE.Texture>();
 function padTexture(kind: number, dark: boolean) {
+  const key = `${kind & PAD_LZ ? 2 : kind & PAD_BASE ? 0 : 1}${dark}`, have = padTex.get(key);
+  if (have) return have;
   const c = document.createElement('canvas'); c.width = c.height = 512;
   const g = c.getContext('2d')!;
   g.fillStyle = kind & PAD_LZ ? 'rgba(0,0,0,0)' : dark ? '#25282c' : '#2f3a40'; g.fillRect(0, 0, 512, 512);
@@ -57,7 +62,8 @@ function padTexture(kind: number, dark: boolean) {
   } else {
     g.strokeStyle = '#ff4a2a'; g.lineWidth = 34; g.beginPath(); g.moveTo(90, 90); g.lineTo(422, 422); g.moveTo(422, 90); g.lineTo(90, 422); g.stroke();
   }
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  padTex.set(key, t);
   return t;
 }
 
@@ -69,7 +75,8 @@ export class Level {
   private socks: THREE.Object3D[] = [];
   private mGround: THREE.Material;
   private mFacade = facadeMaterial();
-  private mRock: THREE.Material;
+  /** Dasselbe Gestein für einzelne Felsen und für verstreute Brocken (instanziert) */
+  private mRock: THREE.Material; private mStone: THREE.Material;
   private mIce = rockMaterial('ice');
   private mConcrete = concreteMaterial(0x8b8a84);
   private mBunker = concreteMaterial(0x6b6558);
@@ -88,29 +95,35 @@ export class Level {
     this.pads = sim.pads();
     this.mGround = groundMaterial(KIND[m]);
     // Lose Brocken aus dem Gestein der jeweiligen Landschaft
-    this.mRock = rockMaterial((['rock', 'rock', 'gneiss', 'tunnel', 'sandstone'] as const)[m]);
+    const kind = (['rock', 'rock', 'gneiss', 'tunnel', 'sandstone'] as const)[m];
+    this.mRock = rockMaterial(kind); this.mStone = rockMaterial(kind, true);
+    for (const q of [this.mRock, this.mStone]) (q.userData.env as THREE.IUniform<THREE.Vector4> | undefined)?.value.setX(-999);
     this.mHazard = this.hazard();
     if (m !== Mission.Tunnel) {
       const t = (this.terrain = new Terrain(sim, m, this.pads, this.mGround));
       this.group.add(t.group);
       if (sim.cur[H.water] > -900) { this.lake = new Lake(t, sim.cur[H.water]); this.group.add(this.lake.mesh); }
-      if (m !== Mission.City) { this.flora = new Vegetation(t, sim, m, this.pads, this.mRock); this.group.add(this.flora.group); }
+      if (m !== Mission.City) { this.flora = new Vegetation(t, sim, m, this.pads, this.mStone); this.group.add(this.flora.group); }
     }
     for (const p of sim.pads()) this.pad(p, m);
     if (m === Mission.City) this.cityBack();
     if (m === Mission.Everest) this.camps();
     if (m === Mission.Tunnel) this.tunnelPad();
-    this.sync();
+    if (this.glows.length) this.group.add(glowField(this.glows));
+    if (this.lake) this.lake.onMirror = (on) => this.flora?.mirror(on);
+    this.sync(true); assignDepth(this.group);
   }
+  /** Feststehende Lichtpunkte, am Ende ein einziges Netz */
+  private glows: number[][] = [];
 
-  private hazard() {
+  private hazard() { return keep('hazard', () => {
     const c = document.createElement('canvas'); c.width = c.height = 128;
     const g = c.getContext('2d')!;
     g.fillStyle = '#e2a514'; g.fillRect(0, 0, 128, 128); g.fillStyle = '#17181a';
     for (let i = -1; i < 3; i++) { g.beginPath(); g.moveTo(i * 64, 128); g.lineTo(i * 64 + 32, 128); g.lineTo(i * 64 + 96, 0); g.lineTo(i * 64 + 64, 0); g.fill(); }
     const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace;
     return new THREE.MeshStandardMaterial({ map: t, roughness: 0.55, metalness: 0.3, emissive: 0xffffff, emissiveMap: t, emissiveIntensity: 0.12 });
-  }
+  }); }
   private mesh(g: THREE.BufferGeometry, m: THREE.Material, parent: THREE.Object3D = this.group, cast = true) {
     const o = new THREE.Mesh(g, m); o.castShadow = cast; o.receiveShadow = true; parent.add(o); return o;
   }
@@ -121,12 +134,12 @@ export class Level {
   private pad(p: Pad, m: number) {
     const cx = (p.x0 + p.x1) / 2, r = Math.min((p.x1 - p.x0) / 2, 9), dark = m === Mission.Commando;
     const t = padTexture(p.kind, dark);
-    const d = this.mesh(new THREE.CircleGeometry(r, 48).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ map: t, transparent: true, roughness: 0.85, emissive: 0xffffff, emissiveMap: t, emissiveIntensity: dark ? 0.35 : 0.1 }), this.group, false);
+    const d = this.mesh(new THREE.CircleGeometry(r, 48).rotateX(-Math.PI / 2), keep(`pad ${t.uuid}`, () => new THREE.MeshStandardMaterial({ map: t, transparent: true, roughness: 0.85, emissive: 0xffffff, emissiveMap: t, emissiveIntensity: dark ? 0.35 : 0.1 })), this.group, false);
     d.position.set(cx, p.y + 0.02, -1.5);
     const col = p.kind & PAD_BASE ? 0x59ff8a : p.kind & PAD_LZ ? 0xff5533 : 0xffc84a;
     for (let i = 0; i < 9; i++) {
       const a = Math.PI + (i / 8) * Math.PI;
-      const s = glow(col, 1.5); s.position.set(cx + Math.cos(a) * r, p.y + 0.35, -1.5 + Math.sin(a) * r * 0.95); this.group.add(s);
+      this.glows.push([cx + Math.cos(a) * r, p.y + 0.35, -1.5 + Math.sin(a) * r * 0.95, 1.5, col]);
     }
     if (p.kind & PAD_FUEL) {
       const x = p.x1 - 1.2, z = -10.5;
@@ -173,13 +186,13 @@ export class Level {
     for (let x = -100; x < x1; x += 9 + rnd() * 26) {
       const lane = rnd() > 0.5, z = lane ? -9.6 : -16.6;
       cars.push(box(4.3, 0.8, 1.8, x, 0.75, z), box(2.3, 0.65, 1.6, x - 0.2, 1.45, z));
-      const a = glow(lane ? 0xfff0cc : 0xff2a18, 1.7); a.position.set(x + 2.2, 0.8, z + 0.6); this.group.add(a);
+      this.glows.push([x + 2.2, 0.8, z + 0.6, 1.7, lane ? 0xfff0cc : 0xff2a18]);
     }
     this.mesh(mergeGeometries(cars)!, plain(0x31383f, 0.25, 0.6));
     const poles: THREE.BufferGeometry[] = [];
     for (let x = -60; x < x1 - 200; x += 34) {
       poles.push(cyl(0.08, 7, x, 3.5, -4.6), box(1.6, 0.1, 0.16, x + 0.7, 7, -4.6));
-      const a = glow(0xffc070, 4.4); a.position.set(x + 1.4, 6.8, -4.6); this.group.add(a);
+      this.glows.push([x + 1.4, 6.8, -4.6, 4.4, 0xffc070]);
     }
     this.mesh(mergeGeometries(poles)!, this.mSteel);
   }
@@ -205,7 +218,7 @@ export class Level {
     this.mesh(box(26, 0.5, 9, 0, y - 0.24, -1), this.mConcrete);
     this.mesh(box(26, 0.12, 0.3, 0, y + 0.03, 3.2), this.mHazard);
     const t = padTexture(PAD_BASE, false);
-    const d = this.mesh(new THREE.CircleGeometry(4, 40).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ map: t, transparent: true, emissive: 0xffffff, emissiveMap: t, emissiveIntensity: 0.4 }), this.group, false);
+    const d = this.mesh(new THREE.CircleGeometry(4, 40).rotateX(-Math.PI / 2), keep('pad tunnel', () => new THREE.MeshStandardMaterial({ map: t, transparent: true, emissive: 0xffffff, emissiveMap: t, emissiveIntensity: 0.4 })), this.group, false);
     d.position.set(0, y + 0.02, -1.4);
   }
   /** Tunnelröhre: vorne aufgeschnitten, damit man hineinsieht */
@@ -228,13 +241,12 @@ export class Level {
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
-    const mat = this.mGround as THREE.MeshStandardMaterial; mat.side = THREE.DoubleSide;
-    const o = this.mesh(g, mat);
+    const o = this.mesh(g, this.mGround);
     for (let x = Math.ceil((a - 22) / 44) * 44 + 22; x < a + 60; x += 44) {
       const y = (sim.ceiling(x) * 0.8 + sim.ground(x) * 0.2), s = glow(0xffa858, 7); s.position.set(x, y, -9.5); o.add(s);
       this.mesh(box(1.6, 0.35, 0.35, x, y, -10), plain(0xffd9a0, 0.5, 0, { emissive: 0xffb060, emissiveIntensity: 3 }), o, false);
     }
-    this.group.add(o);
+    this.group.add(o); assignDepth(o);
     return o;
   }
 
@@ -248,10 +260,11 @@ export class Level {
         this.mesh(mergeGeometries([box(w, 1.1, 0.4, cx, s.y1 + 0.5, -d + 0.2), box(0.3, 0.35, d - 4, s.x0 + 0.15, s.y1 + 0.15, -d / 2 - 2), box(0.3, 0.35, d - 4, s.x1 - 0.15, s.y1 + 0.15, -d / 2 - 2),
           box(w * 0.3, 3, 4, s.x0 + w * (0.25 + s.seed * 0.4), s.y1 + 1.5, -d + 5), box(w, 0.5, 0.25, cx, s.y1 - 0.25, ZF + 0.1)])!, white ? this.mUnit : this.mConcrete, o);
         if (white) {
+          const p = this.mesh(new THREE.PlaneGeometry(22, 3.4), keep('klinikum', () => {
           const c = document.createElement('canvas'); c.width = 1024; c.height = 160; const g = c.getContext('2d')!;
           g.fillStyle = '#c8201a'; g.fillRect(0, 0, 1024, 160); g.fillStyle = '#fff'; g.font = '700 128px "Barlow Condensed", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('KLINIKUM', 512, 88);
           const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
-          const p = this.mesh(new THREE.PlaneGeometry(22, 3.4), new THREE.MeshStandardMaterial({ map: t, emissive: 0xffffff, emissiveMap: t, emissiveIntensity: 0.7 }), o, false);
+          return new THREE.MeshStandardMaterial({ map: t, emissive: 0xffffff, emissiveMap: t, emissiveIntensity: 0.7 }); }), o, false);
           p.position.set(cx, s.y1 - 3.4, ZF + 0.3);
         }
         break;
@@ -318,18 +331,27 @@ export class Level {
 
   private drop(o: THREE.Object3D) {
     this.group.remove(o);
-    o.traverse((c) => { const m = c as THREE.Mesh; if (m.isMesh) m.geometry.dispose(); });
+    o.traverse((c) => { const m = c as THREE.Mesh; if (m.isMesh && !m.userData.shared) m.geometry.dispose(); });
     this.blink = this.blink.filter((b) => { for (let p: THREE.Object3D | null = b; p; p = p.parent) if (p === o) return false; return true; });
   }
-  /** Gleicht die Hindernisse mit der Simulation ab (im Tunnel kommen laufend neue). */
-  sync() {
-    const seen = new Set<string>();
-    for (const s of this.sim.solids()) {
+  /** Gleicht die Hindernisse mit der Simulation ab (im Tunnel kommen laufend neue, weit voraus: davon eines je Bild). now: alle sofort */
+  sync(now = false) {
+    this.todo = [];
+    const seen = new Set<string>(); this.movers = [];
+    this.sim.solids().forEach((s, i) => {
       const k = `${s.kind}:${s.x0.toFixed(2)}:${s.y0.toFixed(2)}`;
       seen.add(k);
-      if (!this.items.has(k)) { const o = this.build(s); this.group.add(o); this.items.set(k, { o, s }); }
-    }
+      const have = this.items.get(k);
+      if (!have) this.todo.push({ k, s, i }); else if (s.moving) this.movers.push({ i, o: have.o });
+    });
+    if (now) while (this.todo.length) this.next();
     for (const [k, v] of this.items) if (!seen.has(k)) { this.drop(v.o); this.items.delete(k); }
+  }
+  private movers: { i: number; o: THREE.Object3D }[] = []; private todo: { k: string; s: Solid; i: number }[] = [];
+  private next() {
+    const { k, s, i } = this.todo.shift()!, o = this.build(s);
+    this.group.add(o); this.items.set(k, { o, s }); assignDepth(o);
+    if (s.moving) this.movers.push({ i, o });
   }
   update(cam: THREE.PerspectiveCamera, t: number, wind: number, quality: number) {
     const camX = cam.position.x;
@@ -337,13 +359,13 @@ export class Level {
     setRockQuality(quality);
     if (this.mission === Mission.Tunnel) {
       const c = Math.floor(camX / 60);
-      for (let i = c - 3; i <= c + 3; i++) if (!this.chunks.has(i)) this.chunks.set(i, this.tube(i));
+      // Voraus eine Röhre je Bild und nie im selben Bild wie ein neuer Pfeiler; was zu sehen ist, sofort
+      let busy = false;
+      for (const d of [0, 1, -1, 2, 3, -2]) if (!this.chunks.has(c + d) && (Math.abs(d) < 2 || !busy)) { this.chunks.set(c + d, this.tube(c + d)); busy = true; }
       for (const [i, m] of this.chunks) if (Math.abs(i - c) > 4) { this.drop(m); this.chunks.delete(i); }
-    }
-    for (const s of this.sim.solids()) if (s.moving) {
-      const it = this.items.get(`${s.kind}:${s.x0.toFixed(2)}:${s.y0.toFixed(2)}`);
-      if (it) it.o.position.set(s.ox, s.oy, 0);
-    }
+      if (!busy && this.todo.length) this.next();
+    } else if (this.todo.length) this.next();
+    for (const m of this.movers) this.sim.solidOffset(m.i, m.o.position);
     const on = t % 1.5 < 0.75;
     for (const b of this.blink) b.visible = on;
     for (const s of this.socks) {

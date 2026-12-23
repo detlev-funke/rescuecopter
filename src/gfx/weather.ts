@@ -27,9 +27,9 @@ class Precip {
   readonly mesh: THREE.Mesh;
   readonly u = {
     uBox: { value: new THREE.Vector3(190, 110, 96) }, uCen: { value: new THREE.Vector3() }, uOff: { value: new THREE.Vector2() }, uVel: { value: new THREE.Vector2() },
-    uSz: { value: new THREE.Vector2(0.06, 0.05) }, uAmt: { value: 0 }, uTurb: { value: 0 }, uT: shared.uTime, uCol: { value: new THREE.Color() }, uA: { value: 0.4 }, uRound: { value: 0 },
+    uSz: { value: new THREE.Vector2(0.06, 0.05) }, uTurb: { value: 0 }, uT: shared.uTime, uCol: { value: new THREE.Color() }, uA: { value: 0.4 }, uRound: { value: 0 },
   };
-  constructor(n: number) {
+  constructor(private n: number) {
     const p = new Float32Array(n * 12), c = new Float32Array(n * 8), ix: number[] = [];
     for (let i = 0; i < n; i++) {
       const s = [Math.random(), Math.random(), Math.random()];
@@ -40,7 +40,7 @@ class Precip {
     g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setAttribute('aC', new THREE.BufferAttribute(c, 2)); g.setIndex(ix);
     this.mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: this.u,
-      vertexShader: /* glsl */`attribute vec2 aC; uniform vec3 uBox, uCen; uniform vec2 uOff, uVel, uSz; uniform float uAmt, uTurb, uT; varying vec2 vC; varying float vA;
+      vertexShader: /* glsl */`attribute vec2 aC; uniform vec3 uBox, uCen; uniform vec2 uOff, uVel, uSz; uniform float uTurb, uT; varying vec2 vC; varying float vA;
         void main(){
           vec3 s = position; float sp = 0.7 + 0.6 * fract(s.z * 13.7 + s.x * 7.1);
           vec3 q = s * uBox; q.xy += uOff * sp;
@@ -49,7 +49,7 @@ class Precip {
           vec2 v = uVel * sp; float l = length(v), L = l * uSz.y + uSz.x; vec2 n = v / (l + 1e-4), sd = vec2(-n.y, n.x);
           q.xy += n * aC.y * L * 0.5 + sd * aC.x * uSz.x * 0.5;
           vec4 m = viewMatrix * vec4(q, 1.0); gl_Position = projectionMatrix * m;
-          vC = aC; vA = step(fract(s.x * 91.7 + s.y * 3.3), uAmt) * smoothstep(3.0, 14.0, -m.z) * (0.55 + 0.45 * fract(s.y * 57.0));
+          vC = aC; vA = smoothstep(3.0, 14.0, -m.z) * (0.55 + 0.45 * fract(s.y * 57.0));
         }`,
       fragmentShader: /* glsl */`uniform vec3 uCol; uniform float uA, uRound; varying vec2 vC; varying float vA;
         void main(){ float a = mix((1.0 - abs(vC.x)) * (1.0 - vC.y * vC.y), smoothstep(1.0, 0.25, length(vC)), uRound);
@@ -60,6 +60,16 @@ class Precip {
     }));
     this.mesh.frustumCulled = false; this.mesh.renderOrder = 18;
   }
+  /** Anteil des Schwarms, der gezeichnet wird; der Rest kostet nichts */
+  amount(a: number) { this.mesh.geometry.setDrawRange(0, Math.ceil(this.n * Math.min(1, a)) * 6); }
+}
+
+/** Puffer für den Blitz, groß genug für den längsten: Ein neuer Blitz schreibt nur hinein und legt im Flug nichts an */
+const BOLT = 700;
+function boltGeometry() {
+  const g = new THREE.BufferGeometry(), a = (d: THREE.TypedArray, n: number) => new THREE.BufferAttribute(d, n).setUsage(THREE.DynamicDrawUsage);
+  g.setAttribute('position', a(new Float32Array(BOLT * 3), 3)); g.setAttribute('color', a(new Float32Array(BOLT * 3), 3)); g.setIndex(a(new Uint16Array(BOLT * 3), 1)); g.setDrawRange(0, 3);
+  return g;
 }
 
 /**
@@ -81,12 +91,12 @@ export class Weather {
   get drops(): THREE.Object3D[] { return [this.rain.mesh, this.snow.mesh]; }
   private bolt: THREE.Mesh; private boltT = 0; private next = 4;
   private mission = 0; private seed = 0; private stage = 1; private fresh0 = true;
-  private baked = [-1, -1, -1]; private bakeT = 0; private drift = new THREE.Vector2();
+  private drift = new THREE.Vector2();
   private c = { a: new THREE.Color(), b: new THREE.Color(), g: new THREE.Color() };
 
   constructor(private sky: Sky, private scene: THREE.Scene, private renderer: THREE.WebGLRenderer, private sun: THREE.DirectionalLight, private hemi: THREE.HemisphereLight) {
     this.snow.u.uRound.value = 1;
-    this.bolt = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: 0xdfeaff, vertexColors: true, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, fog: false, side: THREE.DoubleSide }));
+    this.bolt = new THREE.Mesh(boltGeometry(), new THREE.MeshBasicMaterial({ color: 0xdfeaff, vertexColors: true, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, fog: false, side: THREE.DoubleSide }));
     this.bolt.frustumCulled = false; this.bolt.visible = false; this.bolt.renderOrder = 17;
     this.group.add(this.rain.mesh, this.snow.mesh, this.bolt);
   }
@@ -117,7 +127,8 @@ export class Weather {
 
   private strike(cam: THREE.PerspectiveCamera, width: number) {
     const x = cam.position.x + (Math.random() * 2 - 1) * width * 0.9, z = -110 - Math.random() * 300, top = cam.position.y + 150;
-    const pts: number[] = [], col: number[] = [], ix: number[] = [], w = 0.16 + (-z) * 0.0011;
+    const g = this.bolt.geometry, P = g.attributes.position as THREE.BufferAttribute, C = g.attributes.color as THREE.BufferAttribute, I = g.index!, w = 0.16 + (-z) * 0.0011;
+    let nv = 0, ni = 0;
     // Zackenlinie aus kurzen Stücken: heller Kern, darum ein breiter, schwacher Schein
     const run = (x0: number, y0: number, y1: number, jit: number, w0: number) => {
       const n = Math.max(6, Math.round((y0 - y1) / 4.5)), path: [number, number][] = [];
@@ -128,19 +139,20 @@ export class Weather {
         if (w0 === w && i > 4 && i < n - 4 && Math.random() < 0.07) branch.push([px, path[i][1]]);
       }
       for (const [k, lum] of [[1, 1], [7, 0.1]]) {
-        const b = pts.length / 3;
+        const b = nv;
+        if (nv + path.length * 2 > BOLT) return;
         path.forEach(([qx, qy], i) => {
           const ww = w0 * k * (1 - 0.5 * (i / n));
-          pts.push(qx - ww, qy, z, qx + ww, qy, z); col.push(lum, lum, lum, lum, lum, lum);
-          if (i < n) ix.push(b + i * 2, b + i * 2 + 1, b + i * 2 + 2, b + i * 2 + 1, b + i * 2 + 3, b + i * 2 + 2);
+          P.setXYZ(nv, qx - ww, qy, z); C.setXYZ(nv++, lum, lum, lum); P.setXYZ(nv, qx + ww, qy, z); C.setXYZ(nv++, lum, lum, lum);
+          if (i < n) for (const o of [0, 1, 2, 1, 3, 2]) I.setX(ni++, b + i * 2 + o);
         });
       }
     };
     const branch: [number, number][] = [];
     run(x, top, cam.position.y - 90, 3.2, w);
     for (const [bx, by] of branch.slice(0, 4)) run(bx + 0.01, by, by - 25 - Math.random() * 50, 4.2, w * 0.5);
-    const g = this.bolt.geometry;
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setIndex(ix);
+    for (const [a, k] of [[P, nv * 3], [C, nv * 3], [I, ni]] as const) { a.addUpdateRange(0, k); a.needsUpdate = true; }
+    g.setDrawRange(0, ni);
     this.bolt.visible = true; this.boltT = 0;
     shared.uCloud.value.w = ((x - cam.position.x) / -z) * 9;
     const far = Math.hypot(z, x - cam.position.x);
@@ -190,11 +202,8 @@ export class Weather {
     this.hemi.color.set(m.hemiSky).lerp(g.set(0xb4bcc6), k * 0.7); this.hemi.groundColor.set(m.hemiGround);
     this.hemi.intensity = m.hemiI * (1 + 0.55 * k) * (1 - 0.3 * s) + this.flash * 2.2;
     this.renderer.toneMappingExposure = m.exposure * (1 + 0.1 * k - 0.1 * s);
-    this.scene.environmentIntensity = m.envI * (1 - 0.2 * k) + this.flash;
-    this.bakeT -= dt;
-    if (this.bakeT <= 0 && (Math.abs(this.cover - this.baked[0]) > 0.06 || Math.abs(s - this.baked[1]) > 0.12 || this.baked[2] !== this.mission)) {
-      this.baked = [this.cover, s, this.mission]; this.bakeT = 1.5; this.sky.bake(this.scene);
-    }
+    shared.uTier.value.y = this.renderer.toneMappingExposure;
+    this.sky.light(m.envI * (1 - 0.2 * k) + this.flash);
 
     // Dunst, Bodennebel, Wolkenschatten, Nässe
     const fog = this.scene.fog as THREE.Fog;
@@ -209,7 +218,7 @@ export class Weather {
     const set = (p: Precip, amt: number, vx: number, vy: number, wd: number, len: number, turb: number, alpha: number) => {
       p.mesh.visible = amt > 0.004;
       if (!p.mesh.visible) return;
-      p.u.uAmt.value = amt * (quality > 0 ? 1 : 0.5); p.u.uVel.value.set(vx, vy); p.u.uOff.value.x += vx * dt; p.u.uOff.value.y += vy * dt;
+      p.amount(amt * [0.4, 0.75, 1][quality]); p.u.uVel.value.set(vx, vy); p.u.uOff.value.x += vx * dt; p.u.uOff.value.y += vy * dt;
       p.u.uSz.value.set(wd, len); p.u.uTurb.value = turb; p.u.uA.value = alpha;
       p.u.uCen.value.set(cam.position.x, cam.position.y - 6, -16);
       p.u.uCol.value.copy(shared.uHor.value).multiplyScalar(0.9).addScalar(0.12 * day + this.flash);
