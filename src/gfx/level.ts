@@ -3,7 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { H, K, Mission, PAD_BASE, PAD_FUEL, PAD_LZ, type Pad, type Sim, type Solid } from '../sim';
 import { groundMaterial, type Ground } from './ground';
 import { concreteMaterial, facadeMaterial, plain, rockMaterial } from './materials';
-import { iceTower, rockNeedle, tunnelPillar } from './rocks';
+import { iceTower, rockNeedle, setRockQuality, tunnelPillar } from './rocks';
 import { fbm2 } from './noise';
 import { Terrain, ZF } from './terrain';
 import { Vegetation } from './vegetation';
@@ -87,7 +87,8 @@ export class Level {
     const m = (this.mission = sim.cur[H.mission]);
     this.pads = sim.pads();
     this.mGround = groundMaterial(KIND[m]);
-    this.mRock = rockMaterial(m === Mission.Tunnel ? 'tunnel' : 'rock');
+    // Lose Brocken aus dem Gestein der jeweiligen Landschaft
+    this.mRock = rockMaterial((['rock', 'rock', 'gneiss', 'tunnel', 'sandstone'] as const)[m]);
     this.mHazard = this.hazard();
     if (m !== Mission.Tunnel) {
       const t = (this.terrain = new Terrain(sim, m, this.pads, this.mGround));
@@ -333,6 +334,7 @@ export class Level {
   update(cam: THREE.PerspectiveCamera, t: number, wind: number, quality: number) {
     const camX = cam.position.x;
     this.terrain?.update(cam, quality); this.flora?.update(cam, t, quality);
+    setRockQuality(quality);
     if (this.mission === Mission.Tunnel) {
       const c = Math.floor(camX / 60);
       for (let i = c - 3; i <= c + 3; i++) if (!this.chunks.has(i)) this.chunks.set(i, this.tube(i));
