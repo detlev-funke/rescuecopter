@@ -1,5 +1,6 @@
 //! Rescuecopter-Simulation. Läuft als WASM-Modul mit festem 60-Hz-Takt.
 //! JavaScript liest den Zustand aus einem flachen f32-Puffer (Aufbau: src/sim.ts).
+pub mod drama;
 pub mod game;
 pub mod heli;
 pub mod math;
@@ -90,6 +91,8 @@ pub extern "C" fn checksum() -> u32 {
         mix(p.y);
     }
     mix(g.score);
+    mix(g.dr.left);
+    mix(g.dr.clock);
     h
 }
 
@@ -135,6 +138,14 @@ fn write() {
         (g.seed % 65536) as f32,
     ];
     o[..head.len()].copy_from_slice(&head);
+    // Dramaturgie: wer hat eine Frist, wie viel Zeit bleibt, was ist passiert, Zielzeit und Ziele
+    let d = &g.dr;
+    let who = match d.win {
+        drama::W_NONE => -1.0,
+        drama::W_HOME => -2.0,
+        _ => d.who as f32,
+    };
+    o[44..50].copy_from_slice(&[who, d.left, d.max, d.event() as f32, d.par, d.goals() as f32]);
     for (i, h) in g.h.iter().enumerate() {
         let v = [
             h.x,

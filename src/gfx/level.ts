@@ -67,6 +67,8 @@ export class Level {
   private chunks = new Map<number, THREE.Mesh>();
   private blink: THREE.Sprite[] = [];
   private socks: THREE.Object3D[] = [];
+  /** Sperre auf einem Tankplatz (Störung aus drama.rs): von Anfang an gebaut, damit im Flug nichts nachlädt */
+  private shut: { i: number; o: THREE.Object3D }[] = [];
   private mGround: THREE.Material;
   private mFacade = facadeMaterial();
   private mRock: THREE.Material;
@@ -132,6 +134,16 @@ export class Level {
       const x = p.x1 - 1.2, z = -10.5;
       this.mesh(mergeGeometries([new THREE.CylinderGeometry(1.3, 1.3, 5.4, 24).rotateZ(Math.PI / 2).translate(x - 2, p.y + 2, z), box(0.3, 1.2, 2, x - 4, p.y + 0.6, z), box(0.3, 1.2, 2, x, p.y + 0.6, z)])!, plain(0xe9e7de, 0.4, 0.2));
       this.mesh(new THREE.CylinderGeometry(1.32, 1.32, 0.9, 24).rotateZ(Math.PI / 2).translate(x - 2, p.y + 2, z), plain(0xf0b414, 0.5));
+    }
+    if (p.kind === PAD_FUEL) {
+      const o = new THREE.Group(), y = p.y, k = Math.min(r, 7); o.visible = false;
+      for (const a of [0.7, -0.7]) this.mesh(new THREE.BoxGeometry(k * 2, 0.16, 0.9).rotateY(a).translate(cx, y + 0.1, -1.5), this.mHazard, o);
+      const z = -7.5; // Tankwagen mit Panne, steht hinter der Flugebene
+      this.mesh(mergeGeometries([new THREE.CylinderGeometry(1.15, 1.15, 5.2, 18).rotateZ(Math.PI / 2).translate(cx - 0.9, y + 2, z), box(7.6, 0.3, 1.9, cx, y + 0.85, z)])!, this.mUnit, o);
+      this.mesh(box(1.7, 2, 2.1, cx + 2.9, y + 1.9, z), this.mRed, o);
+      this.mesh(mergeGeometries([-2.8, -1.5, 2.8].map((q) => new THREE.CylinderGeometry(0.55, 0.55, 2.2, 14).rotateX(Math.PI / 2).translate(cx + q, y + 0.55, z)))!, plain(0x17181a, 0.9), o);
+      this.lamp(cx + 2.9, y + 3.2, z + 0.4, o, 3, 0xffa020);
+      this.group.add(o); this.shut.push({ i: this.pads.findIndex((q) => q.x0 === p.x0), o });
     }
     if (!(p.kind & PAD_LZ)) {
       const x = p.x0 + 0.6, z = -9, pole = this.mesh(cyl(0.07, 6, x, p.y + 3, z), plain(0xe8e8e8, 0.5, 0.3));
@@ -344,6 +356,7 @@ export class Level {
       const it = this.items.get(`${s.kind}:${s.x0.toFixed(2)}:${s.y0.toFixed(2)}`);
       if (it) it.o.position.set(s.ox, s.oy, 0);
     }
+    if (this.shut.length) { const ps = this.sim.pads(); for (const s of this.shut) s.o.visible = !(ps[s.i].kind & PAD_FUEL); }
     const on = t % 1.5 < 0.75;
     for (const b of this.blink) b.visible = on;
     for (const s of this.socks) {

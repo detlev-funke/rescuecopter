@@ -22,7 +22,9 @@
 <canvas id="c" aria-label="Spielfeld"></canvas>
 
 <div id="hud" hidden>
-  <div class="tl"><strong id="score">0</strong><span id="goal"></span><span id="lives"></span></div>
+  <div class="tl"><strong id="score">0</strong><span id="goal"></span><span id="lives"></span>
+    <div id="due" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle class="bg" cx="12" cy="12" r="9"/><circle id="dueRing" cx="12" cy="12" r="9"/></svg><b id="dueText"></b><span id="dueWay"></span></div>
+  </div>
   <div class="dials">
     <div class="dial" id="dRotor"><span>Rotor</span><i><b></b></i></div>
     <div class="dial" id="dFuel"><span>Sprit</span><i><b></b></i></div>
@@ -36,6 +38,7 @@
   <div id="arrow"><svg viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></svg><span></span></div>
   <p id="tip" hidden></p>
   <div id="toasts" aria-live="polite"></div>
+  <p id="radio" aria-live="polite" hidden></p>
 </div>
 <div id="panes"></div>
 
@@ -45,8 +48,9 @@
     <ul id="missions"></ul>
     <nav>
       <button type="button" data-go="coop">Zu zweit</button>
+      <button type="button" data-go="file" id="toFile">Akte</button>
       <button type="button" data-go="settings">Einstellungen</button>
-      <button type="button" data-report>Fehler melden</button>
+      <button type="button" class="ico" aria-label="Fehler melden" data-report><svg viewBox="0 0 24 24"><path d="M8 9a4 4 0 0 1 8 0M7 9h10v6a5 5 0 0 1-10 0zM12 10v10M3 8l4 2M21 8l-4 2M3 14h4M21 14h-4M4 20l4-2M20 20l-4-2"/></svg></button>
     </nav>
   </section>
   <section class="brief">
@@ -84,15 +88,37 @@
   </div>
 </div></div>
 
-<div class="sheet" id="settings" hidden><div>
-  <h2>Einstellungen</h2>
-  <div class="set"><span>Links/rechts</span><div class="seg" id="setSteer"><button type="button" data-v="keys">Tasten</button><button type="button" data-v="slider">Analoger Regler</button></div></div>
-  <div class="set"><span>Ton</span><div class="seg" id="setSound"><button type="button" data-v="1">An</button><button type="button" data-v="0">Aus</button></div></div>
-  <div class="set"><span>Grafik</span><div class="seg" id="setGfx"><button type="button" data-v="auto">Automatisch</button><button type="button" data-v="2">Hoch</button><button type="button" data-v="0">Sparsam</button></div></div>
-  <div class="set"><span>Wetter</span><div class="seg" id="setWx"><button type="button" data-v="auto">Wie es kommt</button><button type="button" data-v="clear">Klar</button><button type="button" data-v="cloudy">Wolken</button><button type="button" data-v="rain">Regen</button><button type="button" data-v="storm">Gewitter</button><button type="button" data-v="fog">Nebel</button></div></div>
-  <p class="note">Tastatur: W/S oder ↑/↓ Schub, A/D oder ←/→ neigen, Leertaste oder Enter Seil, Q oder J Kampfjets, Esc Pause.</p>
-  <p class="note" id="version"></p>
-  <div class="row"><button type="button" class="go" data-back>Fertig</button></div>
+<div class="sheet page" id="brief" hidden><div>
+  <header><small id="bDay"></small><h2 id="bTitle"></h2></header>
+  <div class="body" id="bBody"><div id="bText"></div><div><canvas id="bMap" aria-hidden="true"></canvas><ul id="bFacts"></ul></div></div>
+  <div class="foot"><p class="note" id="bGoals"></p><button type="button" class="plain" id="bBack">Zurück</button><button type="button" class="go" id="bGo">Abheben</button></div>
+</div></div>
+
+<div class="sheet page" id="debrief" hidden><div>
+  <header><small id="dDay"></small><h2 id="dTitle"></h2></header>
+  <div class="body" id="dBody"><div id="dText"></div><ul id="dStats"></ul></div>
+  <div class="foot"><button type="button" class="plain" id="dMenu">Zum Menü</button><button type="button" class="go alt" id="dStory" hidden></button><button type="button" class="go" id="dNext">Nächste Stufe</button></div>
+</div></div>
+
+<div class="sheet page" id="file" hidden><div>
+  <header><small>Station Kaltenjoch</small><h2>Akte Lotse</h2></header>
+  <div class="body one" id="fList"></div>
+  <div class="foot"><button type="button" class="go" data-back>Zurück</button></div>
+</div></div>
+
+<div class="sheet page" id="settings" hidden><div>
+  <header><h2>Einstellungen</h2></header>
+  <div class="body one">
+    <div class="set"><span>Ton</span><div class="seg" id="setSound"><button type="button" data-v="1">An</button><button type="button" data-v="0">Aus</button></div></div>
+    <div id="vols"></div>
+    <div class="set"><span>Funksprüche im Flug</span><div class="seg" id="setRadio"><button type="button" data-v="1">An</button><button type="button" data-v="0">Aus</button></div></div>
+    <div class="set"><span>Links/rechts</span><div class="seg" id="setSteer"><button type="button" data-v="keys">Tasten</button><button type="button" data-v="slider">Analoger Regler</button></div></div>
+    <div class="set"><span>Grafik</span><div class="seg" id="setGfx"><button type="button" data-v="auto">Automatisch</button><button type="button" data-v="2">Hoch</button><button type="button" data-v="0">Sparsam</button></div></div>
+    <div class="set"><span>Wetter</span><div class="seg" id="setWx"><button type="button" data-v="auto">Wie es kommt</button><button type="button" data-v="clear">Klar</button><button type="button" data-v="cloudy">Wolken</button><button type="button" data-v="rain">Regen</button><button type="button" data-v="storm">Gewitter</button><button type="button" data-v="fog">Nebel</button></div></div>
+    <p class="note">Tastatur: W/S oder ↑/↓ Schub, A/D oder ←/→ neigen, Leertaste oder Enter Seil, Q oder J Kampfjets, Esc Pause.</p>
+    <p class="note" id="version"></p>
+  </div>
+  <div class="foot"><button type="button" class="go" data-back>Fertig</button></div>
 </div></div>
 
 <div class="sheet" id="pause" hidden><div>
@@ -100,6 +126,7 @@
   <p id="pauseText"></p>
   <div class="row wrap">
     <button type="button" class="go" id="resume">Weiter</button>
+    <button type="button" class="go alt" id="mute">Ton aus</button>
     <button type="button" class="go alt" id="toSettings">Einstellungen</button>
     <button type="button" class="go alt" data-report>Fehler melden</button>
     <button type="button" class="plain" id="quit">Zum Menü</button>

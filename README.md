@@ -22,6 +22,11 @@ Zu zweit: zwei Hubschrauber, Pilot und Sanitäter oder Pilot und Winde, an einem
 Zwei Handys verbinden sich direkt per WLAN/Hotspot (WebRTC, Kopplung über QR-Code). Bluetooth zwischen zwei
 Handys können Browser nicht.
 
+Die Einsätze hängen lose zusammen: Station Kaltenjoch, eine Warn-App und die Frage, was ihr Grün bedeutet. Fliegen darf man
+immer alles, die Handlung schlägt nur den nächsten Einsatz vor. Texte: `src/story.ts`, Auslöser der Funksprüche: `src/radio.ts`,
+Einweisung und Auswertung: `src/briefing.ts`. Ab Stufe 2 gibt es Notfälle mit Frist, eine Störung je Stufe und drei Ziele
+(`sim/src/drama.rs`). Das kostet höchstens Punkte, nie einen Hubschrauber.
+
 ## Entwickeln
 
 Benötigt Node 22+ und Rust über rustup. Version und WASM-Ziel stehen in `rust-toolchain.toml`.
@@ -35,8 +40,10 @@ npm test        # Physik- und Spieltests, ein Autopilot fliegt die Stufen durch
 ```
 
 - `sim/` – Physik und Spielregeln in Rust, fester 60-Hz-Takt, deterministisch, ohne Abhängigkeiten.
-  `heli.rs` enthält Turbine, Rotor, Auftrieb und Seil, `world.rs` die Level, `game.rs` die Regeln.
+  `heli.rs` enthält Turbine, Rotor, Auftrieb und Seil, `world.rs` die Level, `game.rs` die Regeln, `drama.rs` Fristen und Störungen.
+  Vom Startwert formen die unteren 16 Bit das Gelände, die oberen wählen nur die Störung.
 - `src/gfx/` – Darstellung mit Three.js. Alle Modelle und Oberflächen entstehen im Code.
+- `src/audio.ts` – alle Klänge live erzeugt, je Gruppe ein Regler. Ein neues Ereignis ist eine Zeile in der Tabelle `FX`.
 - `src/sim.ts` – Brücke zur Simulation. Die Offsets müssen zu `sim/src/lib.rs` passen.
 - `src/net.ts` – Koop über zwei Geräte: Es werden nur Eingaben übertragen, beide Seiten rechnen dasselbe Spiel.
 

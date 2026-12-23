@@ -1,9 +1,12 @@
 import wasmUrl from './sim.wasm';
-import { BTN, C, Ev, H, idle, Kind, Mission, Mode, O_EV, O_PEOPLE, PAD_BASE, PEOPLE_STRIDE, Phase, Sim, St, type PadInput } from './sim';
+import { BTN, C, Due, Ev, H, idle, Kind, Mission, Mode, O_EV, O_PEOPLE, PAD_BASE, PEOPLE_STRIDE, Phase, Sim, St, Trouble, type PadInput } from './sim';
 import { View } from './gfx/view';
 import type { Forecast } from './gfx/weather';
 import { Controls, type Role, type Steer } from './input';
-import { Sound } from './audio';
+import { Sound, VOLUMES, type Bus, type Volumes } from './audio';
+import { briefing, caseFile, clock, debrief } from './briefing';
+import { Radio } from './radio';
+import { camp, CREW, nextUp, SHAFT, STORY, type Camp } from './story';
 import { Reporter } from './report';
 import { Updater } from './update';
 import { drawQR, Link, Lockstep, openCamera, scan, type StartMsg } from './net';
@@ -24,18 +27,23 @@ const MODES = [
   { id: Mode.Runner, name: 'Pilot und Sanitäter', text: 'Einer fliegt, der andere seilt sich ab, rennt und springt zu den Verletzten.' },
   { id: Mode.Winch, name: 'Pilot und Winde', text: 'Einer fliegt, der andere steuert das lange Seil.' },
 ];
+const nameOf = (m: number) => MISSIONS.find((k) => k.id === m)?.name ?? '';
+const HAVE = MISSIONS.map((m) => m.id as number);
+const VOLS: [Bus, string][] = [['all', 'Gesamt'], ['engine', 'Rotor und Triebwerk'], ['weather', 'Wind und Wetter'], ['fx', 'Effekte'], ['radio', 'Funk und Warnungen'], ['music', 'Musik']];
 const ROLES: Record<number, [Role, Role]> = {
   [Mode.Solo]: ['pilot', 'pilot'], [Mode.Duo]: ['pilot', 'pilot'], [Mode.Runner]: ['pilot', 'runner'], [Mode.Winch]: ['pilotWinchless', 'winch'],
 };
 
 // ---------- Gespeichertes ----------
-interface Store { best: Record<string, number>; stage: Record<string, number>; steer: Steer; sound: boolean; gfx: string; seenTips: boolean; wx: Forecast }
-const store: Store = { best: {}, stage: {}, steer: 'keys', sound: true, gfx: 'auto', seenTips: false, wx: 'auto' };
+interface Store { best: Record<string, number>; stage: Record<string, number>; steer: Steer; sound: boolean; gfx: string; seenTips: boolean; wx: Forecast; vol: Volumes; radio: boolean; camp: Camp }
+const store: Store = { best: {}, stage: {}, steer: 'keys', sound: true, gfx: 'auto', seenTips: false, wx: 'auto', vol: { ...VOLUMES }, radio: true, camp: camp(undefined, {}, {}) };
 try { Object.assign(store, JSON.parse(localStorage.getItem('rescuecopter') ?? '{}')); } catch { /* privat surfen */ }
+// Ältere Spielstände kennen weder Regler noch Handlung
+store.vol = { ...VOLUMES, ...store.vol }; store.camp = camp(store.camp, store.stage, store.best);
 const save = () => { try { localStorage.setItem('rescuecopter', JSON.stringify(store)); } catch { /* egal */ } };
 
 // ---------- Spielzustand ----------
-let sim: Sim, view: View, reporter: Reporter, updater: Updater | null = null;
+let sim: Sim, view: View, radio: Radio, reporter: Reporter, updater: Updater | null = null;
 const sound = new Sound();
 let playing = false, paused = false, mission: number = Mission.School, stage = 1, mode: number = Mode.Solo, coopMode: number = Mode.Duo;
 let pads: Controls[] = [];
@@ -54,14 +62,18 @@ function toast(text: string, cls = '') {
 
 // ---------- Menü ----------
 function drawMenu() {
+  const up = nextUp(store.camp, HAVE), fresh = !store.camp.flights && !Object.keys(store.camp.done).length;
   const ul = $('missions'); ul.replaceChildren(...MISSIONS.map((m) => {
     const li = document.createElement('li'), b = document.createElement('button'), s = document.createElement('small');
     b.type = 'button'; b.textContent = m.name; b.setAttribute('aria-pressed', String(m.id === mission));
     const best = store.best[m.id]; s.textContent = best ? (m.id === Mission.Tunnel ? `${fmt(best)} m` : fmt(best)) : '';
+    if (m.id === up) { s.textContent = 'als Nächstes'; s.className = 'up'; }
     b.append(s); b.onclick = () => { if (mission !== m.id) { mission = m.id; stage = 1; attract(); } drawMenu(); };
     li.append(b); return li;
   }));
-  $('blurb').textContent = MISSIONS[mission].text;
+  // Wer zum ersten Mal hier ist, erfährt zuerst, wo er ist
+  $('blurb').textContent = fresh && mission === up ? CREW : MISSIONS.find((m) => m.id === mission)!.text;
+  $('toFile').classList.toggle('open', up < 0 && !store.camp.end);
   const max = store.stage[mission] ?? 1;
   show('stageBox', mission !== Mission.Tunnel && max > 1);
   $('stageNo').textContent = `Stufe ${stage}`;
@@ -87,7 +99,10 @@ function begin(m: number, st: number, md: number, seed: number) {
   if (md === Mode.Solo) { setPads([[r[0], 0]]); view.focus = 'heli0'; }
   else if (link) { setPads([[r[me], me as 0 | 1]]); view.focus = me === 0 ? 'heli0' : md === Mode.Duo ? 'heli1' : md === Mode.Runner ? 'runner' : 'heli0'; }
   else { setPads([[r[0], 0], [r[1], 1]]); view.focus = md === Mode.Winch ? 'heli0' : 'both'; }
-  for (const s of ['menu', 'coop', 'pair', 'pause', 'settings']) show(s, false);
+  for (const s of ['menu', 'coop', 'pair', 'pause', 'settings', 'brief', 'debrief', 'file']) show(s, false);
+  for (const c of pads) c.reset();
+  isOver = false; settled = false; onTime = late = due = 0; store.camp.flights++; save();
+  $('hud').classList.toggle('split', pads.length > 1); radio.begin();
   show('hud', true); show('panes', true);
   show('airBox', m === Mission.Everest); show('dHull', m === Mission.Commando); show('dFuel', m !== Mission.Tunnel);
   sound.unlock(); wake();
@@ -98,8 +113,8 @@ function begin(m: number, st: number, md: number, seed: number) {
 function toMenu() {
   link?.close(); link = null; lock = null; playing = false; paused = false;
   for (const p of pads) p.el.remove(); pads = [];
-  for (const s of ['hud', 'pause', 'coop', 'pair', 'settings']) show(s, false);
-  show('menu', true); attract(); drawMenu(); updater?.check();
+  for (const s of ['hud', 'pause', 'coop', 'pair', 'settings', 'brief', 'debrief', 'file']) show(s, false);
+  radio.hide(); show('menu', true); attract(); drawMenu(); updater?.check();
 }
 let wakeLock: { release(): Promise<void> } | null = null;
 function wake() {
@@ -129,11 +144,14 @@ function tick(): boolean {
   if (!reporter.open) view.events();
   for (let i = 0; i < sim.cur[H.events]; i++) event(sim.cur[O_EV + i * 4], sim.cur[O_EV + i * 4 + 3]);
   phase();
+  // Auswertung erst nach dem Jubel. Zu zweit über zwei Handys läuft der Gleichschritt ungebremst weiter.
+  if (!link && !settled && sim.cur[H.phase] === Phase.Clear && sim.cur[H.ptime] > 2) { settled = paused = true; sound.suspend(true); openDebrief(false); }
   return true;
 }
 let nearCount = 0;
 function event(k: number, v: number) {
-  if (k !== Ev.Shot || Math.random() < 0.8) sound.event(k);
+  if (k !== Ev.Shot || Math.random() < 0.8) sound.event(k, v);
+  radio.event(k, v, sim.cur[H.runner]);
   const runnerId = sim.cur[H.runner];
   switch (k) {
     case Ev.Grab: if (v !== runnerId && mode !== Mode.Winch) toast('Am Haken! Seil einholen'); break;
@@ -151,6 +169,10 @@ function event(k: number, v: number) {
     case Ev.Drop: toast(v ? `Abgesetzt, noch ${v}` : 'Team abgesetzt. In Deckung!'); break;
     case Ev.Storm: toast('Geiseln frei! Hol sie ab', 'good'); break;
     case Ev.Clear: toast(`Stufe geschafft +${v}`, 'good'); break;
+    case Ev.Window: due = v; toast(v === Due.Home ? 'Alle an Bord, ab nach Hause!' : v === Due.Rock ? (mission === Mission.City ? 'Ein Gerüst gibt nach!' : 'Ein Fels gibt nach!') : 'Notfall: der Pfeil zeigt hin'); break;
+    case Ev.InTime: if (due !== Due.Home) onTime++; toast(`${due === Due.Home ? 'Schnell zurück' : 'Rechtzeitig'} +${v}`, 'good'); break;
+    case Ev.Late: if (due !== Due.Home) { late++; toast(v ? 'Zu spät −50' : 'Zu spät', 'bad'); } break;
+    case Ev.Event: if (v !== Trouble.Rock) toast(({ [Trouble.Call]: 'Nachalarm: noch jemand', [Trouble.Gust]: 'Der Wind legt zu', [Trouble.Pad]: 'Tankplatz gesperrt', [Trouble.Open]: 'Tankplatz wieder frei', [Trouble.Fall]: 'Er sackt ab!' } as Record<number, string>)[v] ?? '', v === Trouble.Open ? 'good' : ''); break;
   }
 }
 function phase() {
@@ -161,19 +183,47 @@ function phase() {
   if (p === Phase.Clear || p === Phase.Over) {
     const k = bestKey();
     if (sc > (store.best[k] ?? 0)) { newBest = true; store.best[k] = sc; }
+    if (p === Phase.Clear) { fresh = !store.camp.done[mission]; if (STORY[mission]) store.camp.done[mission] = true; }
+    // Zu zweit über zwei Handys gibt es keine Auswertungstafel, nur das Ergebnis
+    if (p === Phase.Clear && link && sim.cur[H.par] > 0) toast(`${[1, 2, 4].filter((b) => sim.cur[H.goals] & b).length} von 3 Zielen`, 'good');
     if (p === Phase.Clear) store.stage[mission] = Math.max(store.stage[mission] ?? 1, sim.cur[H.stage] + 1);
     save();
   }
-  if (p === Phase.Fly && isOver) { isOver = false; paused = false; show('pause', false); show('panes', true); }
+  if (p === Phase.Fly && isOver) { isOver = false; paused = false; show('debrief', false); show('panes', true); }
+  if (p === Phase.Fly) { settled = false; onTime = late = due = 0; }
   if (p === Phase.Fly) { for (const c of pads) c.reset(); if (sim.cur[H.stage] > 1 || sim.cur[H.lives] < 3) toast(`Stufe ${sim.cur[H.stage]}`); newBest = false; }
   if (p === Phase.Crash && sim.cur[H.lives] > 0) toast(sim.cur[H.lives] === 1 ? 'Noch ein Hubschrauber' : `Noch ${sim.cur[H.lives]} Hubschrauber`, 'bad');
-  if (p === Phase.Over) {
-    const txt = mission === Mission.Tunnel ? `${fmt(sc)} m weit geflogen.` : `${fmt(sc)} Punkte, Stufe ${sim.cur[H.stage]}.`;
-    over(newBest ? 'Neuer Rekord!' : 'Schluss für heute', `${txt} ${newBest ? '' : `Dein Rekord: ${fmt(store.best[bestKey()] ?? sc)}${mission === Mission.Tunnel ? ' m' : ''}.`}`);
-  }
+  if (p === Phase.Over) { isOver = true; openDebrief(true); }
 }
-let isOver = false;
-function over(title: string, text: string) { isOver = true; show('pause', true); show('panes', false); $('pauseTitle').textContent = title; $('pauseText').textContent = text; $('resume').textContent = 'Nochmal'; }
+/** settled: Auswertung dieser Stufe schon gezeigt; fresh: Einsatz eben zum ersten Mal geschafft; due: Art der letzten Frist */
+let isOver = false, settled = false, fresh = false, due = 0, onTime = 0, late = 0;
+function openDebrief(over: boolean) {
+  const next = debrief(sim, { mission, stage: sim.cur[H.stage], name: nameOf(mission), over, record: newBest, best: store.best[bestKey()] ?? 0, first: fresh, camp: store.camp, have: HAVE, names: nameOf, onTime, late });
+  fresh = false; radio.hide(); show('panes', false); show('debrief', true); $('debrief').scrollTop = $('dBody').scrollTop = 0;
+  $('dNext').textContent = over ? 'Nochmal' : 'Nächste Stufe';
+  const b = $('dStory'); b.hidden = !!link || next === -1;
+  b.textContent = next === -2 ? 'Zur Entscheidung' : `Weiter: ${nameOf(next)}`;
+  b.onclick = () => { quit(); if (next === -2) { show('menu', false); openFile(); } else { mission = next; stage = 1; attract(); drawMenu(); brief(Mode.Solo, 'Abheben', takeOff); } };
+}
+/** Weiter nach der Auswertung: Die Simulation wartet auf den Knopf, damit beide Seiten und der Flugschreiber dasselbe sehen */
+function goOn() {
+  isOver = false; show('debrief', false); show('panes', true);
+  for (const p of pads) { p.reset(); p.press(BTN.again); }
+  last = performance.now(); paused = false; sound.suspend(false);
+}
+function openFile() { caseFile(store.camp, HAVE, nameOf, (id) => { store.camp.end = id; save(); openFile(); }); show('file', true); }
+
+// ---------- Einweisung ----------
+function brief(md: number, label: string, go: () => void) {
+  if (sim.cur[H.mission] !== mission || sim.cur[H.stage] !== stage) attract();
+  show('menu', false); show('coop', false);
+  briefing(sim, mission, nameOf(mission), stage, store.camp.flights, label, go, () => { show('brief', false); show(md ? 'coop' : 'menu', true); });
+  $('bGo').focus({ preventScroll: true });
+}
+/** Beim ersten Mal immer gleich, danach wechselt mit den oberen Bits die Störung, nicht das Gelände (drama.rs) */
+const seed = () => ((store.stage[mission] ?? 1) > stage ? 1 + ((1 + (store.camp.flights % 7)) << 16) : 1);
+const takeOff = () => begin(mission, stage, Mode.Solo, seed());
+function quit() { isOver = false; sound.suspend(false); sound.engine(0, 0, 0, 0, 0, 0, 0); sound.weather(0, 0, 0); sound.mood(0, 0); toMenu(); }
 
 // ---------- Tipps für den ersten Flug ----------
 function tip(): string {
@@ -215,19 +265,39 @@ function hud() {
   const lives = '●'.repeat(Math.max(0, c[H.lives] - 1));
   put('goal', mission === Mission.Tunnel ? '' : mission === Mission.Commando && c[H.troops] > 0 ? `Team an Bord: ${c[H.troops]}` : `Gerettet ${c[H.saved]} von ${c[H.total]}`);
   put('lives', lives ? `Reserve ${lives}` : '');
+  deadline(i);
+  if (mission === Mission.Tunnel && c[H.dist] >= SHAFT && !store.camp.done[mission]) { store.camp.done[mission] = true; fresh = true; save(); }
   const fly = c[H.phase] === Phase.Fly && g(C.alive) > 0, air = g(C.contacts) === 0;
   const lowN = air && g(C.n) < 0.88, lowF = g(C.fuel) < 0.2 && mission !== Mission.Tunnel;
   dial('dRotor', g(C.n), lowN); dial('dFuel', g(C.fuel), lowF); dial('dHull', g(C.health), g(C.health) < 0.45);
   put('alt', mission === Mission.Everest ? `${fmt(5200 + g(C.y) * 11)} m` : `${fmt(Math.max(0, g(C.agl)))} m`);
   put('air', `${Math.round(g(C.rho) * 100)} %`);
   const w = c[H.wind]; put('wind', Math.abs(w) < 0.6 ? 'still' : `${w > 0 ? '→' : '←'} ${fmt(Math.abs(w) * 3.6)}`);
-  sound.warn(fly && !paused && (lowN || (lowF && g(C.fuel) > 0)), performance.now() / 1000);
-  const speed = Math.hypot(g(C.vx), g(C.vy)), fire = mission === Mission.Tunnel ? Math.max(0, 1 - (g(C.x) - c[H.chaser]) / 90) : 0;
-  sound.engine(g(C.alive) ? g(C.n) : 0, g(C.alive) ? g(C.n1) : 0, g(C.thrust), speed, w, fire, isOver ? 0.25 : 1);
-  sound.weather(view.weather.raining, w, isOver ? 0.4 : 1);
+  if (!paused || link) sounds(i, fly, lowN, lowF, w);
   pads.forEach((p, k) => { const h = mode === Mode.Duo ? (link ? me : k) : 0; p.draw(sim.heli(h, C.hover), sim.heli(h, C.ropeOut) > 0, c[H.jetsLeft]); });
   const t = tip(); if (cache.get('tip') !== t) { cache.set('tip', t); $('tip').textContent = t; $('tip').hidden = !t; }
   arrow(i, fly);
+}
+function sounds(i: number, fly: boolean, lowN: boolean, lowF: boolean, w: number) {
+  const c = sim.cur, g = (f: number) => sim.heli(i, f), vol = isOver ? 0.25 : 1;
+  sound.warn(fly && (lowN || (lowF && g(C.fuel) > 0)), performance.now() / 1000);
+  const speed = Math.hypot(g(C.vx), g(C.vy)), fire = mission === Mission.Tunnel ? Math.max(0, 1 - (g(C.x) - c[H.chaser]) / 90) : 0;
+  sound.engine(g(C.alive) ? g(C.n) : 0, g(C.alive) ? g(C.n1) : 0, g(C.thrust), speed, w, fire, vol);
+  sound.weather(view.weather.raining, w, isOver ? 0.4 : 1);
+  const tight = c[H.dueWho] > -1 ? 1 - c[H.dueLeft] / c[H.dueMax] : 0;
+  sound.mood(Math.min(1, Math.max(fire, tight, 1 - g(C.health), view.weather.storm * 0.4, c[H.shots] ? 0.7 : 0)), vol);
+}
+/** Laufende Frist: schrumpfender Ring unter dem Punktestand, mit Richtung und Entfernung */
+function deadline(i: number) {
+  const c = sim.cur, who = c[H.dueWho], on = who !== -1 && c[H.dueMax] > 0;
+  if (cache.get('due') !== String(on)) { cache.set('due', String(on)); show('due', on); }
+  if (!on) return;
+  const k = c[H.dueLeft] / c[H.dueMax], home = who === -2, hot = !home && c[H.dueLeft] < 20;
+  const x = home ? 0 : c[O_PEOPLE + who * PEOPLE_STRIDE] - sim.heli(i, C.x), what = home ? 'Heimflug' : c[H.trouble] === Trouble.Rock ? 'Gibt nach' : 'Notfall';
+  put('dueText', `${what} ${clock(Math.ceil(c[H.dueLeft]))}`);
+  put('dueWay', home ? '' : Math.abs(x) < 8 ? 'hier' : `${x > 0 ? '→' : '←'} ${fmt(Math.abs(x))} m`);
+  const ring = k.toFixed(2) + hot; if (cache.get('ring') === ring) return; cache.set('ring', ring);
+  $('dueRing').style.strokeDashoffset = String(56.5 * (1 - k)); $('due').classList.toggle('hot', hot);
 }
 /** Zielpfeil am Bildrand, solange das Ziel nicht im Bild ist */
 function arrow(i: number, on: boolean) {
@@ -241,6 +311,10 @@ function arrow(i: number, on: boolean) {
     }
     if (!kind) { const b = sim.pads().find((p) => p.kind & PAD_BASE); if (b) { kind = 2; x = (b.x0 + b.x1) / 2; y = b.y; } }
   }
+  // Wer eine Frist hat, geht vor, solange noch jemand an Bord passt
+  const due = c[H.dueWho], q = O_PEOPLE + due * PEOPLE_STRIDE;
+  const urgent = due >= 0 && sim.heli(i, C.cabin) < 4 && sim.heli(i, C.hang) < 0 && c[q + 4] !== St.Aboard && c[q + 4] !== St.Hang;
+  if (urgent) { kind = 1; x = c[q]; y = c[q + 1]; }
   if (!on || !kind || mission === Mission.Tunnel) { e.style.visibility = 'hidden'; return; }
   const p = view.project(x, y + 2), w = innerWidth, h = innerHeight;
   const inside = p.x > 0.06 && p.x < 0.94 && p.y > 0.1 && p.y < 0.96;
@@ -251,7 +325,7 @@ function arrow(i: number, on: boolean) {
   e.style.transform = `translate(${cx}px,${cy}px) translate(${left ? '0' : '-100%'},-50%)`;
   e.style.flexDirection = left ? 'row' : 'row-reverse';
   (e.firstElementChild as HTMLElement).style.transform = `rotate(${a}rad)`;
-  e.lastElementChild!.textContent = `${kind === 2 ? 'Basis' : kind === 3 ? 'Absetzpunkt' : 'Notruf'} ${fmt(Math.abs(x - sim.heli(i, C.x)))} m`;
+  e.lastElementChild!.textContent = `${kind === 2 ? 'Basis' : kind === 3 ? 'Absetzpunkt' : urgent ? 'Notfall' : 'Notruf'} ${fmt(Math.abs(x - sim.heli(i, C.x)))} m`;
 }
 
 function frame(now: number) {
@@ -261,7 +335,7 @@ function frame(now: number) {
   if (run) {
     acc = Math.min(acc + dt, 0.15);
     while (acc >= 1 / 60) {
-      if (playing) { if (!tick()) { acc = Math.min(acc, 1 / 60); break; } }
+      if (playing) { if (paused && !link) break; if (!tick()) { acc = Math.min(acc, 1 / 60); break; } }
       else sim.step({ ...idle(), col: 0 }, idle());
       acc -= 1 / 60;
     }
@@ -270,7 +344,7 @@ function frame(now: number) {
   if (reporter.open) { view.render(reporter.frame(dt)); return; }
   if (playing && run) reporter.frameTime(now - was);
   view.render(run ? dt : 0);
-  if (playing) hud();
+  if (playing) { hud(); if (run) radio.watch(dt, view.focus === 'heli1' ? 1 : 0); }
 }
 
 // ---------- Koop-Verbindung ----------
@@ -335,6 +409,15 @@ function seg(id: string, get: () => string, set: (v: string) => void) {
   const bs = [...$(id).querySelectorAll('button')];
   const draw = () => bs.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === get())));
   bs.forEach((b) => (b.onclick = () => { set(b.dataset.v!); save(); draw(); })); draw();
+  return draw;
+}
+/** Lautstärkeregler: wirkt beim Ziehen sofort und spielt eine kurze Hörprobe */
+function volume(k: Bus, name: string, wake: () => void) {
+  const l = document.createElement('label'), t = document.createElement('span'), o = document.createElement('output'), i = document.createElement('input');
+  i.type = 'range'; i.min = '0'; i.max = '100'; i.step = '5'; i.value = String(store.vol[k]); t.textContent = name;
+  const draw = () => { o.textContent = store.vol[k] ? `${store.vol[k]} %` : 'aus'; i.style.setProperty('--p', `${store.vol[k]}%`); };
+  i.oninput = () => { store.vol[k] = Number(i.value); draw(); wake(); sound.mix(); sound.preview(k); };
+  i.onchange = save; draw(); l.append(t, o, i); return l;
 }
 function applyGfx() { view.auto = store.gfx === 'auto'; view.setQuality(store.gfx === 'auto' ? 2 : Number(store.gfx)); }
 function drawCoop() {
@@ -358,27 +441,31 @@ function report() {
 }
 function bind() {
   document.querySelectorAll<HTMLElement>('[data-report]').forEach((b) => (b.onclick = report));
-  $('play').onclick = () => begin(mission, stage, Mode.Solo, 1);
+  $('play').onclick = () => brief(Mode.Solo, 'Abheben', takeOff);
   $('stageDown').onclick = () => { stage--; attract(); drawMenu(); };
   $('stageUp').onclick = () => { stage++; attract(); drawMenu(); };
-  document.querySelectorAll<HTMLElement>('[data-go]').forEach((b) => (b.onclick = () => { if (b.dataset.go === 'coop') drawCoop(); show('menu', false); show(b.dataset.go!, true); }));
-  document.querySelectorAll<HTMLElement>('[data-back]').forEach((b) => (b.onclick = () => { show('coop', false); show('settings', false); if (playing) show('pause', true); else show('menu', true); }));
-  $('coopLocal').onclick = () => { me = 0; begin(mission, stage, coopMode, 1); };
-  $('coopHost').onclick = () => void host();
+  document.querySelectorAll<HTMLElement>('[data-go]').forEach((b) => (b.onclick = () => { if (b.dataset.go === 'coop') drawCoop(); if (b.dataset.go === 'file') openFile(); show('menu', false); show(b.dataset.go!, true); }));
+  document.querySelectorAll<HTMLElement>('[data-back]').forEach((b) => (b.onclick = () => { show('coop', false); show('settings', false); show('file', false); if (playing) { show('pause', true); if (!link) sound.suspend(true); } else show('menu', true); }));
+  $('coopLocal').onclick = () => { me = 0; brief(coopMode, 'Abheben', () => begin(mission, stage, coopMode, seed())); };
+  // Zwei Handys: Einweisung vor dem Koppeln, danach geht es auf beiden sofort los
+  $('coopHost').onclick = () => brief(coopMode, 'Handys verbinden', () => { show('brief', false); void host(); });
   $('coopJoin').onclick = () => join();
   $('pairCancel').onclick = () => { endScan(); toMenu(); };
   $('pauseBtn').onclick = () => pause(true, 'Pause', link ? 'Das Spiel läuft auf dem anderen Handy weiter.' : '');
-  $('resume').onclick = () => {
-    if (isOver) { isOver = false; show('pause', false); show('panes', true); for (const p of pads) { p.reset(); p.press(BTN.again); } last = performance.now(); paused = false; }
-    else pause(false);
-  };
-  $('toSettings').onclick = () => { show('pause', false); show('settings', true); };
-  $('quit').onclick = () => { isOver = false; sound.suspend(false); sound.engine(0, 0, 0, 0, 0, 0, 0); sound.weather(0, 0, 0); toMenu(); };
+  $('resume').onclick = () => pause(false);
+  $('dNext').onclick = goOn; $('dMenu').onclick = quit;
+  // Beim Einstellen schweigt der stehende Flug, damit man die Hörproben hört
+  $('toSettings').onclick = () => { show('pause', false); show('settings', true); if (!link) { sound.engine(0, 0, 0, 0, 0, 0, 0); sound.weather(0, 0, 0); sound.mood(0, 0); } };
+  $('quit').onclick = quit;
   seg('setSteer', () => store.steer, (v) => { store.steer = v as Steer; if (playing) { const r = ROLES[mode]; setPads(mode === Mode.Solo ? [[r[0], 0]] : link ? [[r[me], me as 0 | 1]] : [[r[0], 0], [r[1], 1]]); } });
-  seg('setSound', () => (store.sound ? '1' : '0'), (v) => { store.sound = v === '1'; sound.set(store.sound); });
+  const drawSound = seg('setSound', () => (store.sound ? '1' : '0'), (v) => mute(v === '1'));
+  const mute = (on: boolean) => { store.sound = on; sound.set(on); save(); drawSound(); $('mute').textContent = on ? 'Ton aus' : 'Ton an'; };
+  mute(store.sound); $('mute').onclick = () => mute(!store.sound);
+  $('vols').replaceChildren(...VOLS.map(([k, name]) => volume(k, name, () => { if (!store.sound) mute(true); })));
+  seg('setRadio', () => (store.radio ? '1' : '0'), (v) => { store.radio = radio.on = v === '1'; });
   seg('setGfx', () => store.gfx, (v) => { store.gfx = v; applyGfx(); });
   seg('setWx', () => store.wx, (v) => { store.wx = v as Forecast; view.weather.forecast = store.wx; });
-  addEventListener('keydown', (e) => { if (e.code === 'Escape' && !reporter.open && playing && !isOver) pause(!paused); });
+  addEventListener('keydown', (e) => { if (e.code === 'Escape' && !reporter.open && playing && !isOver && $('debrief').hidden && $('settings').hidden) pause(!paused); });
   addEventListener('resize', () => view.resize());
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { if (playing && !link && !paused && !isOver) pause(true); sound.suspend(true); }
@@ -389,18 +476,20 @@ function bind() {
 }
 
 async function boot() {
-  sound.on = store.sound;
+  sound.on = store.sound; sound.vol = store.vol;
   const [bytes] = await Promise.all([
     fetch(wasmUrl).then((r) => r.arrayBuffer()),
     document.fonts.load('700 20px "Barlow Condensed"'), document.fonts.load('500 20px "Barlow Condensed"'),
   ]);
   sim = await Sim.load(bytes);
+  if (nextUp(store.camp, HAVE) >= 0) mission = nextUp(store.camp, HAVE);
   sim.start(mission, 1, Mode.Solo, 1);
   view = new View($<HTMLCanvasElement>('c'), sim);
   reporter = new Reporter(view, sim, bytes, () => ({ steer: store.steer, coop: link ? `zwei Geräte, Spieler ${me + 1}` : mode ? 'ein Gerät' : '' }), () => { last = performance.now(); });
   applyGfx(); view.weather.forecast = store.wx; view.weather.onThunder = (v, d) => sound.thunder(v, d);
+  radio = new Radio($('radio'), sim, () => view.weather.storm); radio.on = store.radio; radio.onSay = () => sound.squelch();
   bind(); attract(); drawMenu();
-  Object.assign(window, { rescuecopter: { sim, view, begin, reporter, state: () => ({ playing, paused, mission, mode, linked: !!link }) } });
+  Object.assign(window, { rescuecopter: { sim, view, begin, reporter, sound, radio, state: () => ({ playing, paused, mission, mode, linked: !!link }) } });
   last = performance.now(); requestAnimationFrame(frame);
   $('load').remove();
   const j = location.hash.match(/#j=([\w-]+)/);
