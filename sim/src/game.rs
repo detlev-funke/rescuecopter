@@ -554,7 +554,8 @@ impl Game {
         let hv = self.h[i].hook_v;
         let p = &mut self.people[k];
         p.x = hx;
-        p.y = hy - 1.9;
+        // Beim Einhängen steht er noch, bis ihn der Haken anhebt
+        p.y = (hy - 1.9).max(self.w.surface(hx, hy));
         p.vx = hv.0;
         p.vy = hv.1;
         if !self.h[i].alive {

@@ -16,6 +16,7 @@ pub const SKID_X: f32 = 1.55;
 pub const SKID_Y: f32 = -1.75;
 pub const CABIN: usize = 4;
 pub const NODES: usize = 14;
+const HOOK_R: f32 = 0.25;
 pub const ROPE_LONG: f32 = 13.0;
 pub const ROPE_COOP: f32 = 22.0;
 
@@ -80,6 +81,12 @@ pub struct Heli {
     pub load: (f32, f32),
     pub hang: Option<usize>,
     pub swing: f32,
+    /// Platz unter dem Haken: wächst beim Einhängen auf Körpergröße.
+    pub body: f32,
+    /// Haken liegt auf.
+    pub rest: bool,
+    /// Tempo der Winde in m/s, positiv beim Ausfahren.
+    pub winch: f32,
 }
 
 impl Heli {
@@ -122,6 +129,9 @@ impl Heli {
             load: (0.0, 0.0),
             hang: None,
             swing: 0.0,
+            body: HOOK_R,
+            rest: false,
+            winch: 0.0,
         }
     }
     pub fn to_world(&self, bx: f32, by: f32) -> (f32, f32) {
@@ -309,8 +319,19 @@ impl Heli {
     /// Verlet-Seil mit Haken; gibt die Last an den Hubschrauber zurück.
     pub fn rope(&mut self, w: &World, t: f32, dt: f32, rate: f32) {
         let goal = if self.rope_out { self.rope_max } else { 0.0 };
-        self.rope_l = approach(self.rope_l, goal, rate * dt);
         let a = self.attach();
+        let was = self.rope_l;
+        // Beim Einholen bremst die Winde sanfter als der freie Fall, sonst fliegt der Haken mit Schwung weiter nach oben
+        let want = if goal > was { rate } else if goal < was { -rate } else { 0.0 };
+        self.winch = approach(self.winch, want, if self.winch < 0.0 && want > self.winch { 8.0 } else { 40.0 } * dt);
+        self.rope_l = clamp(was + self.winch * dt, 0.0, self.rope_max);
+        if self.rope_l > was && !self.rest {
+            // Die Winde gibt nur so viel Seil nach, wie der fallende Haken strafft. Sonst verknäuelt es sich.
+            let h = self.hook();
+            let taut = len(h.0 - a.0, h.1 - a.1) * 1.03 + 0.6;
+            self.rope_l = self.rope_l.min(taut.max(was));
+        }
+        self.winch = (self.rope_l - was) / dt;
         if self.rope_l < 0.5 {
             for i in 0..NODES {
                 self.p[i] = a;
@@ -318,9 +339,13 @@ impl Heli {
             }
             self.hook_v = (self.vx, self.vy);
             self.load = (0.0, 0.0);
+            self.body = HOOK_R;
+            self.rest = false;
             return;
         }
-        let body = if self.hang.is_some() { 1.9 } else { 0.25 };
+        let full = if self.hang.is_some() { 1.9 } else { HOOK_R };
+        self.body = approach(self.body, full, 6.0 * dt);
+        let body = self.body;
         let wind = w.wind_at(a.1, t);
         for i in 1..NODES {
             let last = i == NODES - 1;
@@ -357,14 +382,20 @@ impl Heli {
         for i in 1..NODES {
             let r = if i == NODES - 1 { body } else { 0.05 };
             let (mut x, mut y) = self.p[i];
-            let mut touch = false;
+            let (vx, vy) = (x - self.q[i].0, y - self.q[i].1);
+            // Herausschieben ist kein Schwung: quer zur Fläche bleibt nur Tempo, das ohnehin von ihr weg führt.
+            let (mut side, mut touch) = (0.0f32, false);
             let g = w.ground(x) + r;
             if y < g {
                 y = g;
                 touch = true;
             }
             if w.mission == crate::world::M_TUNNEL {
-                y = y.min(w.ceiling(x) - 0.05);
+                let c = w.ceiling(x) - 0.05;
+                if y > c {
+                    y = c;
+                    self.q[i].1 = y - vy.min(0.0);
+                }
             }
             for b in &w.solids {
                 let (x0, y0, x1, y1) = b.b();
@@ -374,20 +405,29 @@ impl Heli {
                     let rr = x1 - x;
                     if up <= l && up <= rr {
                         y = y1 + r;
+                        touch = true;
                     } else if l < rr {
                         x = x0;
+                        side = -1.0;
                     } else {
                         x = x1;
+                        side = 1.0;
                     }
-                    touch = true;
                 }
             }
+            // Quer zur Fläche kein Rückprall, längs dazu Reibung
+            if side != 0.0 {
+                self.q[i].0 = x - side * (vx * side).max(0.0);
+                self.q[i].1 = y - vy * 0.65;
+            }
             if touch {
-                // Reibung
-                self.q[i].0 = lerp(self.q[i].0, x, 0.35);
-                self.q[i].1 = lerp(self.q[i].1, y, 0.35);
+                self.q[i].1 = y - vy.max(0.0);
+                if side == 0.0 {
+                    self.q[i].0 = x - vx * 0.65;
+                }
             }
             self.p[i] = (x, y);
+            self.rest = touch;
         }
         let h = self.hook();
         let v = ((h.0 - self.q[NODES - 1].0) / dt, (h.1 - self.q[NODES - 1].1) / dt);

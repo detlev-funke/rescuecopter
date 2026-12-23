@@ -89,7 +89,8 @@ impl Bot {
         } else {
             steer(g, 0, tx, ty, 6.0)
         };
-        if h.landed() && h.fuel < 0.97 && self.low_fuel {
+        // Schon mit einer Kufe am Boden Schub weg, sonst balanciert er bei Wind darauf, bis der Tank leer ist
+        if h.contacts > 0 && !far && h.fuel < 0.97 && self.low_fuel {
             inp.col = 0.0;
         }
         if h.landed() && !far && kind == 2.0 {
@@ -305,4 +306,37 @@ fn flak_is_dangerous_but_fair() {
     assert!(a >= 6, "Stufe 1 zu schwer: {a}/10");
     assert!(b >= 3, "Stufe 3 zu schwer: {b}/10");
     assert!(c < 10, "Stufe 6 zu leicht");
+}
+
+/// Aus einem Fehlerbericht: Beim Einhängen schoss der Haken mit über 60 m/s hoch und schwang über dem Rotor.
+#[test]
+fn rope_hangs_like_a_rope() {
+    let mut grabs = 0;
+    for mission in [M_SCHOOL, M_CITY, M_EVEREST, M_COMMANDO] {
+        let mut g = Game::new(mission, 1, MODE_SOLO, 5);
+        let mut bot = Bot { low_fuel: false, press: false, hold: 0.0 };
+        let mut hung = 0;
+        for t in 0..60 * 240 {
+            g.w.guns.clear();
+            let inp = bot.drive(&g);
+            g.step([inp, NO]);
+            let h = &g.h[0];
+            if !h.alive || h.rope_l < 1.0 {
+                hung = 0;
+                continue;
+            }
+            let (a, k) = (h.attach(), h.hook());
+            let v = ((h.hook_v.0 - h.vx).powi(2) + (h.hook_v.1 - h.vy).powi(2)).sqrt();
+            assert!(v < 16.0, "Mission {mission}, Schritt {t}: Haken {v} m/s gegen den Hubschrauber");
+            if h.hang.is_some() {
+                grabs += (hung == 0) as u32;
+                hung += 1;
+                assert!(k.1 < a.1 + 0.3, "Mission {mission}, Schritt {t}: Last {} m über dem Hubschrauber", k.1 - a.1);
+            } else if h.rope_out && !h.rest && h.rope_l < 12.0 && h.agl > 16.0 {
+                let d = ((k.0 - a.0).powi(2) + (k.1 - a.1).powi(2)).sqrt();
+                assert!(h.rope_l < d * 1.2 + 2.5, "Mission {mission}, Schritt {t}: {} m Seil auf {d} m Strecke", h.rope_l);
+            }
+        }
+    }
+    assert!(grabs > 8, "nur {grabs} Mal eingehängt");
 }
