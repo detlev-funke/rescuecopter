@@ -1,4 +1,5 @@
 //! Spielregeln: Missionen, Personen, Punkte, Geschütze, Koop-Rollen.
+use crate::drama::Drama;
 use crate::heli::*;
 use crate::math::*;
 use crate::world::*;
@@ -42,6 +43,11 @@ pub const E_TOUCH: f32 = 17.0;
 pub const E_JUMP: f32 = 18.0;
 pub const E_SECURE: f32 = 19.0;
 pub const E_STORM: f32 = 20.0;
+// Dramaturgie, siehe drama.rs
+pub const E_WINDOW: f32 = 29.0;
+pub const E_INTIME: f32 = 30.0;
+pub const E_LATE: f32 = 31.0;
+pub const E_EVENT: f32 = 32.0;
 
 pub const S_WAIT: u8 = 0;
 pub const S_HANG: u8 = 2;
@@ -122,6 +128,7 @@ pub struct Game {
     pub exit_t: f32,
     pub level_t: f32,
     pub rng: Rng,
+    pub dr: Drama,
 }
 
 impl Game {
@@ -133,7 +140,7 @@ impl Game {
             first_stage: stage,
             mode,
             seed,
-            w: World::new(mission, stage, seed),
+            w: World::new(mission, stage, seed & 0xffff),
             h: vec![],
             people: vec![],
             runner: None,
@@ -162,13 +169,15 @@ impl Game {
             exit_t: 0.0,
             level_t: 0.0,
             rng: Rng::new(seed ^ 55),
+            dr: Drama::idle(),
         };
         g.load();
         g
     }
 
     fn load(&mut self) {
-        self.w = World::new(self.mission, self.stage, self.seed);
+        // Nur die unteren 16 Bit formen das Gelände, die oberen wählen die Störung (drama.rs)
+        self.w = World::new(self.mission, self.stage, self.seed & 0xffff);
         self.level_version += 1;
         self.phase = PH_FLY;
         self.ptime = 0.0;
@@ -236,14 +245,15 @@ impl Game {
             self.runner = Some(self.people.len());
             self.people.push(blank(T_RUNNER, S_ABOARD, sx, sy, -1e9, 1e9));
         }
+        self.plan();
     }
 
-    fn emit(&mut self, k: f32, x: f32, y: f32, v: f32) {
+    pub(crate) fn emit(&mut self, k: f32, x: f32, y: f32, v: f32) {
         if self.ev.len() < 32 {
             self.ev.push([k, x, y, v]);
         }
     }
-    fn points(&mut self, v: f32) {
+    pub(crate) fn points(&mut self, v: f32) {
         self.score = (self.score + v).max(0.0);
         if self.score >= self.next_life && self.mission != M_TUNNEL {
             self.next_life += 2500.0;
@@ -260,6 +270,7 @@ impl Game {
         self.ptime += DT;
         self.level_t += DT;
         self.w.animate(self.level_t);
+        self.sink();
 
         let nh = self.h.len();
         for i in 0..nh {
@@ -274,6 +285,7 @@ impl Game {
         if self.mission == M_TUNNEL {
             self.tunnel();
         }
+        self.drama();
         self.objective();
 
         match self.phase {
@@ -281,14 +293,15 @@ impl Game {
                 let civil_left = self.people.iter().any(|p| p.kind == T_CIVIL && p.st != S_GONE && p.st != S_WALK);
                 if self.mission != M_TUNNEL && !civil_left {
                     let f: f32 = self.h.iter().map(|h| h.fuel).sum::<f32>() / nh as f32;
-                    let bonus = 150.0 + (f * 100.0).round() + 50.0 * self.stage as f32;
+                    let bonus = 150.0 + (f * 100.0).round() + 50.0 * self.stage as f32 + self.goal_bonus();
                     self.points(bonus);
                     self.phase = PH_CLEAR;
                     self.ptime = 0.0;
                     self.emit(E_CLEAR, self.h[0].x, self.h[0].y, bonus);
                 }
             }
-            PH_CLEAR if self.ptime > 5.0 => {
+            // Nach der Auswertung geht es auf Knopfdruck weiter
+            PH_CLEAR if self.ptime > 5.0 || (self.ptime > 1.0 && (edge[0] | edge[1]) & BTN_AGAIN != 0) => {
                 self.stage += 1;
                 self.load();
             }
@@ -949,6 +962,6 @@ impl Game {
     }
 }
 
-fn blank(kind: u8, st: u8, x: f32, y: f32, r0: f32, r1: f32) -> Person {
+pub(crate) fn blank(kind: u8, st: u8, x: f32, y: f32, r0: f32, r1: f32) -> Person {
     Person { kind, st, x, y, vx: 0.0, vy: 0.0, r0, r1, t: x, heli: 0, face: 1.0, cool: 0.0 }
 }

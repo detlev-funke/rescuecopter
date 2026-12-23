@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { C, Ev, H, HELI_STRIDE, Kind, Mission, Mode, NODES, O_EV, O_GUNS, O_HELI, O_JETS, O_PEOPLE, O_ROPE, O_SHOTS, PEOPLE_STRIDE, Phase, St, type Sim } from '../sim';
+import { C, Ev, H, HELI_STRIDE, Kind, Mission, Mode, NODES, O_EV, O_GUNS, O_HELI, O_JETS, O_PEOPLE, O_ROPE, O_SHOTS, PEOPLE_STRIDE, Phase, St, Trouble, type Sim } from '../sim';
 import { Flakes, Particles } from './particles';
 import { glow, glowTexture, Helicopter, LIVERIES, SKID_X, SKID_Y } from './helicopter';
 import { Level } from './level';
@@ -225,6 +225,8 @@ export class View {
       if (k === Ev.Boom) { fx.explosion(x, y + 1, 1.25); this.flash.position.set(x, y + 5, 9); this.flash.intensity = 4500; this.shake = Math.max(this.shake, 0.6); }
       if (k === Ev.Hit) { fx.explosion(x, y, 0.32); this.shake = 0.8; }
       if (k === Ev.Touch) for (let j = 0; j < 10; j++) fx.add({ x: x + r() * 4 - 2, y: y + 0.2, vx: r() * 8 - 4, vy: r() * 1.5, life: 0.8, size: 1, grow: 2, color: 0xb5ab9a, alpha: 0.3 });
+      // Fels oder Gerüst sackt ab
+      if (k === Ev.Event && sim.cur[o + 3] === Trouble.Fall) { this.shake = Math.max(this.shake, 0.5); for (let j = 0; j < 26; j++) fx.add({ x: x + r() * 10 - 5, y: y - r() * 5, z: r() * 5 - 1, vx: r() * 6 - 3, vy: r() * 2, life: 1.6 + r(), size: 1.4, grow: 2.2, color: 0xa39a8a, alpha: 0.4, drag: 1 }); }
       if (k === Ev.Shot) fx.add({ x: x + r(), y: y + 0.6, life: 0.12, size: 3.2, color: 0xffc070, add: 1 });
       if (k === Ev.Saved || k === Ev.Secure) for (let j = 0; j < 16; j++) { const a = r() * 6.28; fx.add({ x, y: y + 1.5, vx: Math.cos(a) * 6, vy: Math.sin(a) * 6 + 3, life: 0.9, size: 0.5, color: 0x9dffb0, add: 1, g: 6 }); }
     }

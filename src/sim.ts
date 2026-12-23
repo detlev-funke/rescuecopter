@@ -5,6 +5,8 @@ export const H = {
   people: 9, remaining: 10, saved: 11, total: 12, wind: 13, chaser: 14, guns: 15, shots: 16,
   jets: 17, events: 18, jetsLeft: 19, ptime: 20, nSolids: 21, nPads: 22, x0: 23, x1: 24, water: 25,
   helis: 26, runner: 27, dist: 28, objKind: 29, objX: 30, objY: 31, troops: 32, storm: 33, top: 34, seed: 35,
+  /** Dramaturgie: Person mit Frist (−1 niemand, −2 Heimflug), Restzeit, Gesamtzeit, Störung, Zielzeit, Ziele als Bits */
+  dueWho: 44, dueLeft: 45, dueMax: 46, trouble: 47, par: 48, goals: 49,
 } as const;
 
 export const C = {
@@ -33,7 +35,11 @@ export const enum St { Wait, Hang = 2, Aboard, Walk, Gone, Chute, Hurt = 8, Depl
 export const enum Kind { Civil, Troop, Runner }
 export const enum Ev {
   Crash = 1, Grab, Aboard, Saved, Fell, Refuel, Near, Soft, Shot, Hit, Jet, Boom, Gun, Drop, Clear, Life, Touch, Jump, Secure, Storm,
+  Window = 29, InTime, Late, Event,
 }
+/** Werte zu Ev.Window und Ev.Event, siehe sim/src/drama.rs */
+export const enum Due { Medic = 1, Rock, Home }
+export const enum Trouble { Call = 1, Gust, Rock, Pad, Fall = 13, Open }
 export const BTN = { rope: 1, jets: 2, jump: 4, again: 8 } as const;
 
 /** Eingaben eines Spielers, so wie sie auch übers Netz gehen. */

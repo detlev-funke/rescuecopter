@@ -1,5 +1,6 @@
 //! Ein einfacher Autopilot spielt die Missionen durch. Er belegt, dass jede Stufe
 //! schaffbar ist und dass die Flugphysik beherrschbar bleibt.
+use sim::drama::*;
 use sim::game::*;
 use sim::heli::*;
 use sim::world::*;
@@ -305,4 +306,180 @@ fn flak_is_dangerous_but_fair() {
     assert!(a >= 6, "Stufe 1 zu schwer: {a}/10");
     assert!(b >= 3, "Stufe 3 zu schwer: {b}/10");
     assert!(c < 10, "Stufe 6 zu leicht");
+}
+
+// ---------- Dramaturgie (drama.rs) ----------
+/// Der Bot fliegt eine Stufe; mit `first` holt er zuerst, wer eine Frist hat. Liefert Spiel, gesehene Ereignisse und Erfolg.
+fn story(mission: u32, stage: u32, seed: u32, first: bool) -> (Game, Vec<[f32; 4]>, bool) {
+    let mut g = Game::new(mission, stage, MODE_SOLO, seed);
+    let mut b = Bot { low_fuel: false, press: false, hold: 0.0 };
+    let mut ev = vec![];
+    for _ in 0..60 * 1500 {
+        g.w.guns.clear();
+        if first && matches!(g.dr.win, W_MEDIC | W_ROCK) && g.h[0].hang.is_none() && g.h[0].cabin.len() < CABIN {
+            let p = &g.people[g.dr.who];
+            if matches!(p.st, S_WAIT) {
+                g.obj = (1.0, p.x, p.y);
+            }
+        }
+        let mut inp = b.drive(&g);
+        if g.h[0].n < 0.9 && g.level_t < 15.0 {
+            inp.col = 0.1;
+        }
+        g.step([inp, NO]);
+        ev.extend(g.ev.iter().copied());
+        if g.phase == PH_CLEAR {
+            return (g, ev, true);
+        }
+        if g.phase == PH_CRASH {
+            return (g, ev, false);
+        }
+    }
+    (g, ev, false)
+}
+fn has(ev: &[[f32; 4]], k: f32, v: u8) -> bool {
+    ev.iter().any(|e| e[0] == k && e[3] == v as f32)
+}
+
+/// Jede Störung kommt vor, jede Frist ist zu schaffen, und keine Störung macht eine Stufe unlösbar.
+#[test]
+fn drama_is_fair() {
+    let jobs: Vec<_> = [M_SCHOOL, M_CITY, M_EVEREST, M_COMMANDO]
+        .into_iter()
+        .flat_map(|m| (2..=5).map(move |s| (m, s)))
+        .map(|(m, s)| {
+            std::thread::spawn(move || {
+                let mut r = vec![];
+                for v in 0..5u32 {
+                    let (g, ev, ok) = story(m, s, 1 + (v << 16), true);
+                    let fail = ev.iter().filter(|e| e[0] == E_LATE && e[3] < 0.0).count();
+                    println!("m{m} s{s} v{v} Störung {} ok={ok} Uhr {:.0}/{:.0} Ziele {} zu spät {fail} rechtzeitig {}", g.dr.event(), g.dr.clock, g.dr.par, g.dr.goals(), ev.iter().filter(|e| e[0] == E_INTIME).count());
+                    r.push((ok, g.dr.event(), fail == 0));
+                }
+                r
+            })
+        })
+        .collect();
+    let all: Vec<_> = jobs.into_iter().flat_map(|j| j.join().unwrap()).collect();
+    assert!(all.iter().all(|r| r.0), "eine Störung macht die Stufe unlösbar");
+    for v in [V_CALL, V_GUST, V_ROCK, V_PAD] {
+        assert!(all.iter().any(|r| r.1 == v), "Störung {v} kam nie vor");
+    }
+    let late = all.iter().filter(|r| !r.2).count();
+    assert!(late * 10 <= all.len(), "Fristen zu knapp: {late} von {}", all.len());
+}
+
+/// Stufe 1 am See lehrt nur das Fliegen, auf Stufe 1 anderswo kostet eine verpasste Frist nichts.
+#[test]
+fn first_stages_stay_friendly() {
+    let (g, ev, ok) = story(M_SCHOOL, 1, 1, false);
+    assert!(ok && g.dr.event() == V_NONE && !has(&ev, E_WINDOW, W_MEDIC) && !has(&ev, E_WINDOW, W_ROCK));
+    for m in [M_CITY, M_EVEREST, M_COMMANDO] {
+        let (g, ev, ok) = story(m, 1, 1, false);
+        assert!(ok && g.dr.event() == V_NONE, "m{m}");
+        assert!(ev.iter().all(|e| e[0] != E_LATE || e[3] == 0.0), "m{m} zieht Punkte ab");
+    }
+    for m in [M_TUNNEL, 5] {
+        assert_eq!(Game::new(m, 2, MODE_SOLO, 1).dr.par, 0.0);
+    }
+}
+
+/// Wer eine Frist verstreichen lässt, verliert Punkte, aber weder den Menschen noch den Hubschrauber.
+#[test]
+fn a_missed_window_costs_points_only() {
+    let mut seen = (false, false);
+    for seed in 1..=12 {
+        let mut g = Game::new(M_SCHOOL, 3, MODE_SOLO, seed);
+        let (lives, total) = (g.lives, g.total);
+        let mut top = 0.0;
+        for i in 0..60 * 260 {
+            // aufsteigen und über dem Platz stehen bleiben
+            let ty = g.w.start.1 + 30.0;
+            let mut inp = steer(&g, 0, g.w.start.0, ty, 6.0);
+            if g.h[0].n < 0.9 && g.level_t < 15.0 {
+                inp.col = 0.1;
+            }
+            g.h[0].fuel = 1.0;
+            g.score = g.score.max(100.0);
+            let before = g.score;
+            g.step([inp, NO]);
+            for e in g.ev.clone() {
+                if e[0] == E_WINDOW && e[3] == W_ROCK as f32 {
+                    top = e[2];
+                }
+                if e[0] == E_LATE {
+                    assert_eq!(g.score, before - 50.0);
+                    seen.0 = true;
+                }
+            }
+            assert_eq!(g.phase, PH_FLY, "Schritt {i}");
+        }
+        assert_eq!((g.lives, g.total), (lives, total));
+        assert_eq!(g.dr.goals() & G_CARE, 0);
+        if g.dr.event() == V_ROCK {
+            let p = &g.people[g.dr.who];
+            println!("seed {seed}: Fels von {top:.1} auf {:.1}, Wasser {:.1}, Person auf {:.1}", g.w.solids.iter().filter(|s| s.mv[2] > 0.0).map(|s| s.b().3).sum::<f32>(), g.w.water, p.y);
+            assert!(p.y < top - 1.0 && p.y > g.w.ground(p.x).max(g.w.water) + 1.0 && p.st == S_WAIT);
+            seen.1 = true;
+        }
+    }
+    assert!(seen.0 && seen.1, "{seen:?}");
+}
+
+/// Die oberen Bits des Startwerts wählen nur die Störung; Gelände, Leute und Windstärke am Start bleiben gleich.
+#[test]
+fn surprises_do_not_change_the_level() {
+    for m in [M_SCHOOL, M_CITY, M_EVEREST, M_COMMANDO] {
+        let a = Game::new(m, 3, MODE_SOLO, 1);
+        let mut plans = vec![a.dr.plan];
+        for v in 1..6u32 {
+            let b = Game::new(m, 3, MODE_SOLO, 1 + (v << 16));
+            assert_eq!(a.w.h, b.w.h);
+            assert_eq!(a.w.solids.len(), b.w.solids.len());
+            assert!(a.people.iter().zip(&b.people).all(|(p, q)| p.x == q.x && p.y == q.y));
+            assert_eq!((a.w.wind, a.w.gust, a.dr.par), (b.w.wind, b.w.gust, b.dr.par));
+            plans.push(b.dr.plan);
+        }
+        plans.dedup();
+        assert!(m == M_COMMANDO || plans.len() > 1, "m{m} immer dieselbe Störung");
+    }
+}
+
+/// Zwei Geräte bleiben auch mit Fristen und Störungen gleich, in allen Koop-Arten.
+#[test]
+fn drama_stays_in_sync() {
+    for mode in [MODE_DUO, MODE_RUNNER, MODE_WINCH] {
+        for m in [M_SCHOOL, M_CITY, M_EVEREST] {
+            let mk = || Game::new(m, 3, mode, 7);
+            let (mut a, mut b) = (mk(), mk());
+            for i in 0..60 * 150u32 {
+                let up = |g: &Game, k: usize| {
+                    let j = k.min(g.h.len() - 1);
+                    let mut p = steer(g, j, g.w.start.0 + if j == 0 { 8.0 } else { -8.0 }, g.w.start.1 + 25.0, 5.0);
+                    if g.level_t < 8.0 {
+                        p.col = 0.1;
+                    }
+                    p
+                };
+                let inp = [up(&a, 0), Input { btn: (i / 90) & BTN_JUMP, ..up(&a, 1) }];
+                a.step(inp);
+                b.step(inp);
+                assert_eq!((a.dr.left.to_bits(), a.dr.clock.to_bits(), a.score.to_bits()), (b.dr.left.to_bits(), b.dr.clock.to_bits(), b.score.to_bits()));
+            }
+            assert!(a.dr.clock > 60.0 && (a.dr.event() != V_NONE || a.dr.plan == V_CALL), "m{m} mode{mode} Uhr {} Störung {}", a.dr.clock, a.dr.plan);
+        }
+    }
+}
+
+/// Nach der Auswertung geht es auf Knopfdruck weiter, sonst nach fünf Sekunden von selbst.
+#[test]
+fn next_stage_on_request() {
+    let (mut g, _, ok) = story(M_SCHOOL, 1, 1, false);
+    assert!(ok && g.stage == 1);
+    for _ in 0..70 {
+        g.step([NO, NO]);
+    }
+    assert_eq!((g.stage, g.phase), (1, PH_CLEAR));
+    g.step([Input { btn: BTN_AGAIN, ..NO }, NO]);
+    assert_eq!((g.stage, g.phase), (2, PH_FLY));
 }
