@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Kind, St } from '../sim';
-import { plain, waterMaterial } from './materials';
+import { plain } from './materials';
 
 const S = 1.22; // etwas größer als echt, damit man sie auf dem Handy sieht
 const skin = [0xd9a07a, 0x8d5a3c, 0xf0c4a0, 0xb97d56];
@@ -92,4 +92,3 @@ export class Crowd {
     if (f.root.visible) f.pose(st, vx, vy, face, t, st === St.Hang ? 0 : st === St.Walk || st === St.Deploy ? 1.4 : 0.6, x, y);
   }
 }
-export { waterMaterial };

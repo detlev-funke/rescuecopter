@@ -3,7 +3,7 @@ import { C, Ev, H, HELI_STRIDE, Kind, Mission, Mode, NODES, O_EV, O_GUNS, O_HELI
 import { Flakes, Particles } from './particles';
 import { glow, glowTexture, Helicopter, LIVERIES, SKID_X, SKID_Y } from './helicopter';
 import { Level } from './level';
-import { initShared, mirror, plain, shared } from './materials';
+import { initShared, plain, shared } from './materials';
 import { Sky } from './sky';
 import { Weather } from './weather';
 import { Crowd } from './people';
@@ -18,8 +18,6 @@ export class View {
   private scene = new THREE.Scene();
   private sky: Sky;
   readonly weather: Weather;
-  private refl: THREE.WebGLRenderTarget | null = null; private rcam = new THREE.PerspectiveCamera();
-  private clip = [new THREE.Plane(new THREE.Vector3(0, 1, 0), 0)]; private noClip: THREE.Plane[] = [];
   private sun = new THREE.DirectionalLight(0xffffff, 3);
   private hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
   private fx = new Particles();
@@ -73,7 +71,6 @@ export class View {
     this.cam.updateProjectionMatrix();
     const px = (h * this.renderer.getPixelRatio()) / (2 * Math.tan((this.cam.fov * Math.PI) / 360));
     this.fx.u.px.value = px; this.flakes.u.px.value = px;
-    this.refl?.setSize(Math.max(2, Math.round(w * this.renderer.getPixelRatio() * 0.5)), Math.max(2, Math.round(h * this.renderer.getPixelRatio() * 0.5)));
   }
   /** Andere Simulation zeigen (Rückblick im Fehlerbericht) */
   use(s: Sim) { if (s !== this.sim) { this.sim = s; this.levelV = -1; } }
@@ -249,7 +246,7 @@ export class View {
     s.target.position.set(sx, sy - 8, -12);
     s.position.set(sx + d[0] * 180, sy - 8 + d[1] * 180, -12 + d[2] * 180);
 
-    this.level!.update(this.cam.position.x, t, wind);
+    this.level!.update(this.cam, t, wind, this.quality);
     this.dustT += dt; this.smokeT += dt;
     const puff = this.dustT > 0.035, smoke = this.smokeT > 0.06;
     if (puff) this.dustT = 0;
@@ -318,31 +315,9 @@ export class View {
       if (y > this.cam.position.y - this.zoom * 0.6) fx.add({ x, y: y + 0.1, z: Math.random() * 6 - 3, vx: Math.random() * 2 - 1, vy: 1.6 + Math.random() * 1.4, life: 0.22, size: 0.3, grow: 1.6, color: 0xcfd8e0, alpha: 0.35, g: 9 });
     }
     fx.update(dt, wind);
-    this.mirror();
+    this.level!.lake?.render(this.renderer, this.scene, this.cam, [this.fx.points, this.flakes.points, this.weather.group, this.shots], this.quality);
     this.renderer.render(this.scene, this.cam);
     this.adapt(dt);
-  }
-
-  /** Der See spiegelt Berge, Wald und Himmel: die Szene einmal von unterhalb der Wasserfläche gesehen, in halber Auflösung. */
-  private mirror() {
-    const water = this.level?.water, on = !!water && this.quality > 1;
-    mirror.uReflOn.value = on ? 1 : 0;
-    if (!on || !water) return;
-    const r = this.renderer, c = this.cam, v = this.rcam, w = water.position.y;
-    if (!this.refl) {
-      const half = r.extensions.has('EXT_color_buffer_float') || r.extensions.has('EXT_color_buffer_half_float');
-      this.refl = new THREE.WebGLRenderTarget(2, 2, { type: half ? THREE.HalfFloatType : THREE.UnsignedByteType, depthBuffer: true });
-      mirror.uRefl.value = this.refl.texture; this.resize();
-    }
-    v.fov = c.fov; v.aspect = c.aspect; v.near = c.near; v.far = c.far; v.updateProjectionMatrix();
-    v.position.set(c.position.x, 2 * w - c.position.y, c.position.z); v.rotation.set(-c.rotation.x, 0, 0); v.updateMatrixWorld();
-    mirror.uReflM.value.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1).multiply(v.projectionMatrix).multiply(v.matrixWorldInverse);
-    const hide = [water, this.fx.points, this.flakes.points, this.weather.group, this.shots], was = hide.map((o) => o.visible), auto = r.shadowMap.autoUpdate;
-    hide.forEach((o) => { o.visible = false; });
-    this.clip[0].constant = -w + 0.15; r.clippingPlanes = this.clip; r.shadowMap.autoUpdate = false;
-    r.setRenderTarget(this.refl); r.render(this.scene, v); r.setRenderTarget(null);
-    r.clippingPlanes = this.noClip; r.shadowMap.autoUpdate = auto;
-    hide.forEach((o, i) => { o.visible = was[i]; });
   }
 
   /** Wie tief stünden die Kufen im Boden? Um so viel federt das Gestell sichtbar ein. */
