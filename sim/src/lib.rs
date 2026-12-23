@@ -1,5 +1,6 @@
 //! Rescuecopter-Simulation. Läuft als WASM-Modul mit festem 60-Hz-Takt.
 //! JavaScript liest den Zustand aus einem flachen f32-Puffer (Aufbau: src/sim.ts).
+pub mod damage;
 pub mod game;
 pub mod heli;
 pub mod math;
@@ -84,6 +85,9 @@ pub extern "C" fn checksum() -> u32 {
         mix(c.y);
         mix(c.th);
         mix(c.fuel);
+        for v in [c.health, c.dmg.blade, c.dmg.tail, c.dmg.engine, c.dmg.skid[0], c.dmg.skid[1], c.dmg.fire, c.yaw] {
+            mix(v);
+        }
     }
     for p in &g.people {
         mix(p.x);
@@ -163,6 +167,9 @@ fn write() {
             h.rope_out as u32 as f32,
             h.dir,
             h.contacts as f32,
+            h.dmg.pack(h.health),
+            h.dmg.flags(),
+            h.dmg.fire,
         ];
         let b = O_HELI + i * HELI_STRIDE;
         o[b..b + v.len()].copy_from_slice(&v);
