@@ -46,6 +46,10 @@ npm test        # Physik- und Spieltests, ein Autopilot fliegt die Stufen durch
 <https://detlev-funke.github.io/rescuecopter/>. Einmalig nötig: Settings → Pages → Source „GitHub Actions“.
 Die Seite ist öffentlich. Für ein privates Repository verlangt GitHub dafür einen Bezahltarif (Pro oder höher).
 
+Installierte Apps prüfen beim Start, beim Zurückkehren, im Menü und sobald wieder Netz da ist, ob es eine neue Version gibt.
+Sie wird im Hintergrund geladen, jede Datei mit Prüfsumme, und im Menü angeboten („Neue Version, jetzt laden“).
+Ein laufender Flug wird nie unterbrochen. Code: `src/update.ts` und `src/sw.js`.
+
 ## Fehler melden
 
 Der Käfer-Knopf im Flug (auch in Pause und Menü) hält das Spiel an, zeigt die letzten 30 Sekunden zum Zurückspulen

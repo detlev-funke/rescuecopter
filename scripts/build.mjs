@@ -40,9 +40,10 @@ if (!preview) {
   await cp(join(root, 'public'), out, { recursive: true });
   const files = (await readdir(out, { recursive: true, withFileTypes: true })).filter((f) => f.isFile())
     .map((f) => relative(out, join(f.parentPath, f.name)).replaceAll('\\', '/')).filter((f) => !f.endsWith('.txt')).sort();
-  const hash = createHash('sha256');
-  for (const f of files) hash.update(f).update(await readFile(join(out, f)));
-  const sw = (await readFile(join(root, 'src/sw.js'), 'utf8')).replace('__VERSION__', hash.digest('hex').slice(0, 12)).replace('__FILES__', JSON.stringify(['./', ...files]));
+  const sri = new Map();
+  for (const f of files) sri.set(f, `sha256-${createHash('sha256').update(await readFile(join(out, f))).digest('base64')}`);
+  const list = [['./', sri.get('index.html')], ...sri], hash = createHash('sha256').update(JSON.stringify(list));
+  const sw = (await readFile(join(root, 'src/sw.js'), 'utf8')).replace('__VERSION__', hash.digest('hex').slice(0, 12)).replace('__FILES__', JSON.stringify(list));
   await writeFile(join(out, 'sw.js'), sw);
 }
 console.log('fertig:', relative(root, out));

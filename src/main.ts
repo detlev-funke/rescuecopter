@@ -4,9 +4,11 @@ import { View } from './gfx/view';
 import { Controls, type Role, type Steer } from './input';
 import { Sound } from './audio';
 import { Reporter } from './report';
+import { Updater } from './update';
 import { drawQR, Link, Lockstep, openCamera, scan, type StartMsg } from './net';
 
 declare const PREVIEW: boolean;
+declare const BUILD: string;
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 const MISSIONS = [
@@ -32,7 +34,7 @@ try { Object.assign(store, JSON.parse(localStorage.getItem('rescuecopter') ?? '{
 const save = () => { try { localStorage.setItem('rescuecopter', JSON.stringify(store)); } catch { /* egal */ } };
 
 // ---------- Spielzustand ----------
-let sim: Sim, view: View, reporter: Reporter;
+let sim: Sim, view: View, reporter: Reporter, updater: Updater | null = null;
 const sound = new Sound();
 let playing = false, paused = false, mission: number = Mission.School, stage = 1, mode: number = Mode.Solo, coopMode: number = Mode.Duo;
 let pads: Controls[] = [];
@@ -96,7 +98,7 @@ function toMenu() {
   link?.close(); link = null; lock = null; playing = false; paused = false;
   for (const p of pads) p.el.remove(); pads = [];
   for (const s of ['hud', 'pause', 'coop', 'pair', 'settings']) show(s, false);
-  show('menu', true); attract(); drawMenu();
+  show('menu', true); attract(); drawMenu(); updater?.check();
 }
 let wakeLock: { release(): Promise<void> } | null = null;
 function wake() {
@@ -399,7 +401,11 @@ async function boot() {
   $('load').remove();
   const j = location.hash.match(/#j=([\w-]+)/);
   if (j) { history.replaceState(null, '', location.pathname); join(j[1]); }
-  if (!PREVIEW && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  $('version').textContent = `Version ${BUILD.split('/')[0]}`;
+  if (!PREVIEW) {
+    updater = new Updater(() => show('update', true));
+    $('update').onclick = () => { $<HTMLButtonElement>('update').disabled = true; $('update').textContent = 'Wird geladen …'; updater!.apply(); };
+  }
   void wakeLock;
 }
 boot().catch((e) => { const p = document.querySelector('#load p'); if (p) p.textContent = `Start fehlgeschlagen: ${e instanceof Error ? e.message : e}`; console.error(e); });
