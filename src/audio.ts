@@ -12,6 +12,7 @@ export class Sound {
   private spool!: OscillatorNode; private spoolG!: GainNode; private hiss!: GainNode; private hissF!: BiquadFilterNode;
   private air!: GainNode; private airF!: BiquadFilterNode;
   private roar!: GainNode;
+  private rainG!: GainNode; private rainF!: BiquadFilterNode;
   private warnT = 0; private warned = 0;
   on = true;
 
@@ -44,6 +45,8 @@ export class Sound {
     this.hissF = c.createBiquadFilter(); this.hissF.type = 'bandpass'; this.hissF.Q.value = 2.5; this.hiss = loop(this.hissF);
     this.airF = c.createBiquadFilter(); this.airF.type = 'lowpass'; this.air = loop(this.airF);
     const rf = c.createBiquadFilter(); rf.type = 'lowpass'; rf.frequency.value = 190; this.roar = loop(rf);
+    // Regen: weiches Rauschen unterhalb des empfindlichen Bereichs
+    this.rainF = c.createBiquadFilter(); this.rainF.type = 'bandpass'; this.rainF.frequency.value = 900; this.rainF.Q.value = 0.35; this.rainG = loop(this.rainF);
   }
   set(on: boolean) { this.on = on; if (this.ctx) this.master.gain.setTargetAtTime(on ? LEVEL : 0, this.ctx.currentTime, 0.05); }
   suspend(s: boolean) { if (this.ctx) void (s ? this.ctx.suspend() : this.ctx.resume()); }
@@ -57,6 +60,20 @@ export class Sound {
     s(this.hissF.frequency, 350 + 650 * n1); s(this.hiss.gain, vol * 0.035 * Math.min(1, n1 * 2));
     s(this.airF.frequency, 260 + speed * 11); s(this.air.gain, vol * Math.min(0.28, speed * 0.005 + Math.abs(wind) * 0.006));
     s(this.roar.gain, vol * fire * 0.9);
+  }
+  /** Regenrauschen, bei Wind etwas heller */
+  weather(rain: number, wind: number, vol: number) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    this.rainG.gain.setTargetAtTime(vol * 0.11 * Math.min(1, rain * 1.4), t, 0.4); this.rainF.frequency.setTargetAtTime(750 + 350 * rain + Math.abs(wind) * 25, t, 0.4);
+  }
+  /** Donner: Schlag und langes, tiefes Grollen */
+  thunder(vol: number, delay: number) {
+    if (!this.ctx || !this.on) return;
+    setTimeout(() => {
+      if (!this.ctx || this.ctx.state !== 'running') return;
+      this.burst(420, 70, 0.5, 0.5 * vol); this.burst(160, 38, 3.2 + Math.random() * 1.5, 0.75 * vol); this.burst(90, 30, 5, 0.4 * vol);
+    }, delay * 1000);
   }
   private burst(f0: number, f1: number, len: number, vol: number, type: BiquadFilterType = 'lowpass') {
     const c = this.ctx!, s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain(), t = c.currentTime;

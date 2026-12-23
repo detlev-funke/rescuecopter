@@ -1,46 +1,45 @@
 import * as THREE from 'three';
-import { noiseTexture } from './noise';
+import { initAtmosphere, shared } from './atmosphere';
 
-/** Gemeinsame Uniforms, die pro Bild einmal gesetzt werden. */
-export const shared = {
-  uNoise: { value: null as unknown as THREE.Texture },
-  uTime: { value: 0 },
-  uLit: { value: 0.3 },
-  uFireX: { value: -1e4 },
-};
-export function initShared() { shared.uNoise.value = noiseTexture(); }
+export { shared };
+export const initShared = initAtmosphere;
 
-type Patch = { decl?: string; color?: string; rough?: string; normal?: string; emissive?: string; vert?: string; vdecl?: string };
+/** pos: verschiebt Punkte vor der Projektion, bake: vorberechnete Verschattung aus dem Attribut aBake */
+type Patch = { decl?: string; color?: string; vert?: string; vdecl?: string; pos?: string; bake?: boolean };
 
 /** Standardmaterial (PBR, Schatten, Nebel) mit eigener Oberfläche. */
 function surface(p: Patch, params: THREE.MeshStandardMaterialParameters = {}, uniforms: Record<string, THREE.IUniform> = {}) {
   const m = new THREE.MeshStandardMaterial(params);
+  if (p.bake) { const d = m as unknown as { defines: Record<string, string> }; d.defines = { ...d.defines, USE_BAKE: '' }; }
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, shared, uniforms);
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', `#include <common>\nvarying vec3 vW; varying vec3 vN;\n${p.vdecl ?? ''}`)
+      .replace('#include <common>', `#include <common>\nvarying vec3 vW; varying vec3 vN;\n${p.bake ? 'attribute vec2 aBake; varying vec2 vBake;' : ''}\n${p.vdecl ?? ''}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${p.pos ?? ''}`)
       .replace('#include <project_vertex>', `#include <project_vertex>
         vec4 wp_ = vec4(transformed, 1.0); vec3 wn_ = objectNormal;
         #ifdef USE_INSTANCING
           wp_ = instanceMatrix * wp_; wn_ = mat3(instanceMatrix) * wn_;
         #endif
         vW = (modelMatrix * wp_).xyz; vN = normalize(mat3(modelMatrix) * wn_);
+        ${p.bake ? 'vBake = aBake;' : ''}
         ${p.vert ?? ''}`);
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', `#include <common>
         varying vec3 vW; varying vec3 vN;
-        uniform sampler2D uNoise; uniform float uTime, uLit, uFireX;
+        ${p.bake ? 'varying vec2 vBake;' : ''}
         vec4 tri(vec3 p, vec3 n) {
           vec3 w = pow(abs(n), vec3(4.0)); w /= w.x + w.y + w.z;
           return texture2D(uNoise, p.zy) * w.x + texture2D(uNoise, p.xz) * w.y + texture2D(uNoise, p.xy) * w.z;
         }
         float h1(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
         ${p.decl ?? ''}`)
-      .replace('#include <color_fragment>', `#include <color_fragment>\nfloat rough_ = roughness, metal_ = metalness; vec3 emit_ = vec3(0.0); vec3 bump_ = vec3(0.0);\n${p.color ?? ''}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>\nfloat rough_ = roughness, metal_ = metalness, ao_ = 1.0, spec_ = 1.0; vec3 emit_ = vec3(0.0); vec3 bump_ = vec3(0.0);\n${p.bake ? 'ao_ = vBake.y;' : ''}\n${p.color ?? ''}`)
       .replace('#include <roughnessmap_fragment>', `float roughnessFactor = clamp(rough_, 0.04, 1.0);`)
       .replace('#include <metalnessmap_fragment>', `float metalnessFactor = metal_;`)
       .replace('#include <normal_fragment_maps>', `normal = normalize(normal + (viewMatrix * vec4(bump_, 0.0)).xyz);`)
-      .replace('#include <emissivemap_fragment>', `totalEmissiveRadiance += emit_;`);
+      .replace('#include <emissivemap_fragment>', `totalEmissiveRadiance += emit_;`)
+      .replace('#include <aomap_fragment>', `reflectedLight.indirectDiffuse *= ao_; reflectedLight.indirectSpecular *= ao_ * spec_;`);
   };
   m.customProgramCacheKey = () => JSON.stringify(p);
   return m;
@@ -50,6 +49,18 @@ const bump = (scale: string, k: string) => `{
   vec3 e = vec3(0.004, 0.0, 0.0); vec3 q = vW * ${scale};
   float a = tri(q, vN).r; bump_ += vec3(a - tri(q + e.xyy, vN).r, a - tri(q + e.yxy, vN).r, a - tri(q + e.yyx, vN).r) * ${k};
 }`;
+
+/** Nässe macht dunkler und glatter, Neuschnee bleibt auf flachen Stellen liegen. por: wie stark der Stoff Wasser aufnimmt */
+const wx = (por: string) => `
+  { float w_ = uWx.x * ${por}; diffuseColor.rgb *= mix(1.0, 0.56, w_); rough_ = mix(rough_, 0.3, w_ * 0.85);
+    float s_ = smoothstep(0.5, 0.8, vN.y + (n1.r - 0.5) * 0.4) * smoothstep(0.0, 0.45, uWx.y * 1.5 - n2.g * 0.45);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.9, 0.95), s_); rough_ = mix(rough_, 0.72, s_); }`;
+/** Pfützen auf ebenen Flächen, im Regen mit Tropfenringen */
+const puddles = `
+  { float p_ = smoothstep(0.50, 0.62, n0.g * 0.8 + n1.r * 0.3) * smoothstep(0.15, 0.6, uWx.x) * step(0.93, vN.y);
+    diffuseColor.rgb *= mix(1.0, 0.5, p_); rough_ = mix(rough_, 0.035, p_); bump_ *= 1.0 - p_;
+    if (uWx.z * p_ > 0.01) { vec2 g = vW.xz * 1.6, id = floor(g), c = fract(g) - 0.5; float r = h1(id), ph = fract(uTime * (1.1 + r) + r * 7.0), d = length(c) - ph * 0.45;
+      bump_.xz += normalize(c + 1e-4) * sin(d * 60.0) * smoothstep(0.07, 0.0, abs(d)) * (1.0 - ph) * p_ * uWx.z * 0.5; } }`;
 
 const fireGlow = `
   { float d = max(vW.x - uFireX, 0.0);
@@ -61,25 +72,28 @@ export function groundMaterial(kind: Ground) {
   const base = `vec4 n0 = tri(vW * 0.011, vN); vec4 n1 = tri(vW * 0.07 + tri(vW * 0.016, vN).rgb * 0.7, vN); vec4 n2 = mix(tri(vW * 0.43, vN), tri(vW * 1.9, vN), 0.45); float up = vN.y;`;
   const body: Record<Ground, string> = {
     alpine: `
-      vec3 grass = mix(vec3(0.075, 0.125, 0.03), vec3(0.19, 0.21, 0.065), n1.r * 1.3 - 0.2) * (0.6 + 0.8 * n2.g);
-      vec3 rock = mix(vec3(0.17, 0.165, 0.155), vec3(0.40, 0.385, 0.36), n1.b) * (0.55 + 0.85 * n2.r);
+      vec3 grass = mix(vec3(0.062, 0.112, 0.028), vec3(0.19, 0.215, 0.066), n1.r * 1.3 - 0.2) * (0.6 + 0.8 * n2.g);
+      grass = mix(grass, vec3(0.22, 0.20, 0.085) * (0.7 + 0.6 * n2.g), smoothstep(0.52, 0.74, n0.g) * 0.55);
+      float strata = texture2D(uNoise, vec2(vW.y * 0.055 + n0.r * 0.7, (vW.x + vW.z) * 0.004)).r;
+      vec3 rock = mix(vec3(0.19, 0.18, 0.17), vec3(0.41, 0.39, 0.36), strata) * (0.62 + 0.6 * n2.r) * (0.82 + 0.36 * n0.b) * (1.0 - 0.16 * smoothstep(0.7, 0.95, n1.b));
       float g = smoothstep(0.58, 0.76, up + (n1.g - 0.5) * 0.3);
       float hi = smoothstep(70.0, 130.0, vW.y + n0.r * 50.0);
       diffuseColor.rgb = mix(rock, grass, g * (1.0 - hi));
       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.9, 0.95), hi * smoothstep(0.45, 0.75, up));
       float shore = 1.0 - smoothstep(8.2, 10.4, vW.y + n1.r * 1.6);
       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.30, 0.27, 0.21) * (0.6 + 0.7 * n2.r), shore);
-      rough_ = 0.95; ${bump('0.16', '3.5')}`,
+      rough_ = 0.95; ${bump('0.16', '3.5')} ${wx('0.8')}`,
     street: `
       diffuseColor.rgb = vec3(0.075, 0.078, 0.085) * (0.7 + 0.6 * n2.r) + n1.g * 0.02;
       float side = smoothstep(-6.0, -6.4, vW.z) - smoothstep(-20.0, -20.4, vW.z);
       float line = step(0.55, fract(vW.x * 0.16)) * smoothstep(0.16, 0.10, abs(vW.z + 13.2));
       diffuseColor.rgb = mix(vec3(0.24, 0.235, 0.225) * (0.75 + 0.45 * n2.r), diffuseColor.rgb, side);
       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.7), line * 0.7);
-      rough_ = 0.82 - 0.3 * n1.b * side;`,
+      rough_ = 0.82 - 0.3 * n1.b * side; ${wx('0.9')} ${puddles}`,
     snow: `
-      vec3 rock = mix(vec3(0.085, 0.08, 0.082), vec3(0.27, 0.245, 0.23), n1.b) * (0.5 + 0.95 * n2.r);
-      float s = smoothstep(0.52, 0.76, up + (n1.r - 0.5) * 0.5 + (n2.g - 0.5) * 0.14);
+      float strata = texture2D(uNoise, vec2(vW.y * 0.045 + n0.r * 0.9, (vW.x - vW.z) * 0.003)).r;
+      vec3 rock = mix(vec3(0.10, 0.095, 0.095), vec3(0.27, 0.245, 0.23), strata) * (0.58 + 0.7 * n2.r) * (0.8 + 0.4 * n0.b) * (1.0 - 0.2 * smoothstep(0.7, 0.95, n1.b));
+      float s = smoothstep(0.52, 0.76, up + (n1.r - 0.5) * 0.5 + (n2.g - 0.5) * 0.14 + uWx.y * 0.3);
       vec3 snow = mix(vec3(0.70, 0.78, 0.90), vec3(0.93, 0.95, 0.98), smoothstep(0.3, 0.7, n1.g));
       diffuseColor.rgb = mix(rock, snow, s);
       rough_ = mix(0.95, 0.62, s); ${bump('0.13', '(1.4 + 4.5 * (1.0 - s))')}`,
@@ -95,11 +109,11 @@ export function groundMaterial(kind: Ground) {
       vec3 sand = mix(vec3(0.30, 0.215, 0.13), vec3(0.46, 0.35, 0.225), n1.r) * (0.75 + 0.4 * n2.g);
       vec3 rock = mix(vec3(0.16, 0.115, 0.085), vec3(0.33, 0.245, 0.18), n1.b) * (0.5 + 0.9 * n2.r);
       float g = smoothstep(0.6, 0.8, up + (n1.g - 0.5) * 0.3);
-      float rip = texture2D(uNoise, vec2(vW.x * 0.35, vW.z * 0.05)).g;
-      diffuseColor.rgb = mix(rock, sand * (0.86 + 0.28 * rip), g);
-      rough_ = 0.96; ${bump('0.15', '3.0')}`,
+      float rip = texture2D(uNoise, vec2(vW.x * 0.8 + n1.g * 0.6, vW.z * 0.16)).g;
+      diffuseColor.rgb = mix(rock, sand * (0.93 + 0.14 * rip), g);
+      rough_ = 0.96; ${bump('0.15', '3.0')} ${wx('1.0')}`,
   };
-  return surface({ color: base + body[kind] }, { roughness: 1 });
+  return surface({ color: base + body[kind], bake: kind !== 'tunnel' }, { roughness: 1 });
 }
 
 /** Felssäulen, Eistürme, Tunnelpfeiler */
@@ -107,7 +121,7 @@ export function rockMaterial(kind: 'rock' | 'ice' | 'tunnel') {
   const c = {
     rock: `vec3 r = mix(vec3(0.15, 0.145, 0.14), vec3(0.42, 0.40, 0.37), n1.b) * (0.5 + 0.9 * n2.r);
       float band = texture2D(uNoise, vec2(vW.x * 0.01, vW.y * 0.09)).r; r *= 0.7 + 0.6 * band;
-      diffuseColor.rgb = mix(r, vec3(0.13, 0.17, 0.05) * (0.6 + n2.g), smoothstep(0.75, 0.95, vN.y)); rough_ = 0.95; ${bump('0.17', '5.0')}`,
+      diffuseColor.rgb = mix(r, vec3(0.13, 0.17, 0.05) * (0.6 + n2.g), smoothstep(0.75, 0.95, vN.y)); rough_ = 0.95; ${bump('0.17', '5.0')} ${wx('0.8')}`,
     ice: `vec3 r = mix(vec3(0.30, 0.52, 0.68), vec3(0.80, 0.90, 0.97), n1.b * 0.7 + n2.r * 0.4);
       diffuseColor.rgb = mix(r, vec3(0.93, 0.95, 0.98), smoothstep(0.4, 0.8, vN.y)); rough_ = 0.24 + 0.5 * n1.r;
       emit_ += vec3(0.02, 0.07, 0.11); ${bump('0.12', '3.5')}`,
@@ -128,7 +142,7 @@ export function facadeMaterial() {
       float sd = vSeed.x, white = vSeed.y;
       vec4 n1 = tri(vW * 0.05, vN); vec4 n2 = tri(vW * 0.6, vN);
       if (vN.y > 0.5) {
-        diffuseColor.rgb = vec3(0.20, 0.20, 0.205) * (0.65 + 0.6 * n2.r) * (0.8 + 0.4 * n1.g); rough_ = 0.95;
+        diffuseColor.rgb = vec3(0.20, 0.20, 0.205) * (0.65 + 0.6 * n2.r) * (0.8 + 0.4 * n1.g); rough_ = 0.95; ${wx('0.9')}
       } else {
         float style = floor(sd * 3.999);
         vec2 cell = style < 1.0 ? vec2(1.55, 3.5) : style < 2.0 ? vec2(2.7, 3.2) : style < 3.0 ? vec2(3.6, 3.4) : vec2(2.1, 3.3);
@@ -160,21 +174,56 @@ export function facadeMaterial() {
 export function concreteMaterial(color: number, rough = 0.9) {
   return surface({
     color: `vec4 n1 = tri(vW * 0.08, vN); vec4 n2 = tri(vW * 0.6, vN);
-      diffuseColor.rgb *= (0.65 + 0.35 * n1.r + 0.4 * n2.r); ${bump('0.3', '1.2')} ${fireGlow}`,
+      diffuseColor.rgb *= (0.65 + 0.35 * n1.r + 0.4 * n2.r); ${bump('0.3', '1.2')} ${wx('0.7')} ${fireGlow}`,
   }, { color, roughness: rough });
 }
 
-export function waterMaterial() {
+/** Gemeinsame Spiegelung der Wasserfläche: Bild der gespiegelten Kamera und deren Abbildung */
+export const mirror = { uRefl: { value: null as THREE.Texture | null }, uReflM: { value: new THREE.Matrix4() }, uReflOn: { value: 0 } };
+
+/**
+ * See: Wellengang folgt dem Wind, das Ufer ist flach und klar, die Tiefe dunkel.
+ * shore: Wassertiefe als Textur (0 = Ufer, 1 = 6 m und mehr), rect: deren Lage in der Welt (x, z, Breite, Tiefe)
+ */
+export function waterMaterial(shore: THREE.Texture, rect: THREE.Vector4) {
   return surface({
+    vdecl: 'uniform mat4 uReflM; varying vec4 vRefl;',
+    vert: 'vRefl = uReflM * vec4(vW, 1.0);',
+    decl: 'uniform sampler2D uShore, uRefl; uniform vec4 uRect; uniform float uReflOn; varying vec4 vRefl;',
     color: `
-      vec2 q = vW.xz;
-      vec2 a = texture2D(uNoise, q * vec2(0.022, 0.034) + uTime * vec2(0.009, 0.006)).rg;
+      vec2 q = vW.xz; float wv = 0.3 + uWind.w * 1.1;
+      vec2 a = texture2D(uNoise, q * vec2(0.022, 0.034) + uWind.xy * vec2(26.0, 9.0)).rg;
       vec2 b = texture2D(uNoise, q * vec2(0.07, 0.10) - uTime * vec2(0.013, 0.008)).gr;
-      vec2 d = (a + b - vec2(0.98));
-      bump_ += vec3(d.x, 0.0, d.y) * 0.42;
-      diffuseColor.rgb = mix(vec3(0.010, 0.062, 0.070), vec3(0.03, 0.14, 0.14), a.x * b.y * 1.6);
-      diffuseColor.a = 0.93; rough_ = 0.07; metal_ = 0.0;`,
-  }, { transparent: true, roughness: 0.1 });
+      vec2 c = texture2D(uNoise, q * 0.33 + uTime * vec2(0.021, -0.016)).rg;
+      vec2 d = (a + b - vec2(0.98)) * wv + (c - 0.5) * 0.3 * wv;
+      if (uWx.z > 0.02) { vec2 g = q * 0.9, id = floor(g), e = fract(g) - 0.5; float r = h1(id), ph = fract(uTime * (1.2 + r) + r * 7.0), k = length(e) - ph * 0.45;
+        d += normalize(e + 1e-4) * sin(k * 50.0) * smoothstep(0.08, 0.0, abs(k)) * (1.0 - ph) * uWx.z * 0.8; }
+      bump_ += vec3(d.x, 0.0, d.y) * 0.5;
+      float depth = texture2D(uShore, (q - uRect.xy) / uRect.zw).r;
+      float foam = smoothstep(0.075, 0.0, depth - a.x * b.y * 0.16) * smoothstep(0.25, 0.6, b.x + c.y * 0.5) + smoothstep(0.82, 0.98, a.x + b.y * 0.5) * uWind.w * 0.5;
+      diffuseColor.rgb = mix(vec3(0.085, 0.17, 0.14), vec3(0.010, 0.060, 0.075), smoothstep(0.0, 0.5, depth));
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.75, 0.8, 0.8), foam);
+      diffuseColor.a = 0.3 + 0.66 * smoothstep(0.0, 0.3, depth) + foam * 0.3; rough_ = 0.06 + foam * 0.6; metal_ = 0.0;
+      if (uReflOn > 0.5) {
+        vec3 V = normalize(cameraPosition - vW), N = normalize(vec3(d.x * 0.12, 1.0, d.y * 0.12));
+        float F = (0.02 + 0.98 * pow(1.0 - max(dot(V, N), 0.0), 5.0)) * (1.0 - foam);
+        emit_ += texture2D(uRefl, vRefl.xy / vRefl.w + d * 0.03).rgb * F / max(diffuseColor.a, 0.3);
+        diffuseColor.rgb *= 1.0 - F; spec_ = 0.0;
+      }`,
+  }, { transparent: true, roughness: 0.1 }, { ...mirror, uShore: { value: shore }, uRect: { value: rect } });
+}
+
+/** Bäume und Büsche: wiegen sich im Wind, Farbe je Baum aus der Instanz */
+export function foliageMaterial() {
+  return surface({
+    pos: `
+      #ifdef USE_INSTANCING
+        vec3 ip_ = instanceMatrix[3].xyz; float ph_ = ip_.x * 0.11 + ip_.z * 0.17, hh_ = position.y * position.y;
+        transformed.x += (uWind.z * 0.0016 + sin(uTime * 1.6 + ph_) * (0.003 + uWind.w * 0.011) + sin(uTime * 4.3 + ph_ * 3.0 + position.y) * uWind.w * 0.004) * hh_;
+        transformed.z += cos(uTime * 1.2 + ph_) * (0.002 + uWind.w * 0.005) * hh_;
+      #endif`,
+    color: `vec4 n2 = tri(vW * 0.8, vN); diffuseColor.rgb *= (0.55 + 0.95 * n2.r) * (1.0 - 0.25 * uWx.x); rough_ = mix(0.92, 0.5, uWx.x);`,
+  }, { roughness: 0.9, vertexColors: true });
 }
 
 export const plain = (color: number, roughness = 0.6, metalness = 0, extra: THREE.MeshStandardMaterialParameters = {}) =>

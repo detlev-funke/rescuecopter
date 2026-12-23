@@ -1,26 +1,16 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { H, K, Mission, PAD_BASE, PAD_FUEL, PAD_LZ, type Pad, type Sim, type Solid } from '../sim';
-import { concreteMaterial, facadeMaterial, groundMaterial, plain, rockMaterial, waterMaterial, type Ground } from './materials';
+import { concreteMaterial, facadeMaterial, foliageMaterial, groundMaterial, plain, rockMaterial, waterMaterial, type Ground } from './materials';
+import { MOODS } from './sky';
 import { fbm2, noise2 } from './noise';
 import { glow } from './helicopter';
 
 const ZF = 4;     // vordere Kante der Spielebene
+const SEAM = -62; // hier wechselt das Geländeraster von fein auf grob
+interface Field { xa: number; dx: number; nx: number; zs: number[]; h: Float32Array }
 const KIND: Ground[] = ['alpine', 'street', 'snow', 'tunnel', 'desert'];
 
-function grid(xs: number[], zs: number[], h: (x: number, z: number) => number) {
-  const pos: number[] = [], idx: number[] = [], n = zs.length;
-  for (const x of xs) for (const z of zs) pos.push(x, h(x, z), z);
-  for (let i = 0; i < xs.length - 1; i++) for (let j = 0; j < n - 1; j++) {
-    const a = i * n + j, b = a + 1, c = a + n, d = c + 1;
-    idx.push(a, b, c, b, d, c);
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setIndex(idx);
-  g.computeVertexNormals();
-  return g;
-}
 const range = (a: number, b: number, s: number) => Array.from({ length: Math.ceil((b - a) / s) + 1 }, (_, i) => a + i * s);
 
 /** Quader mit uv in Metern und Fassaden-Seed */
@@ -107,6 +97,10 @@ export class Level {
   private mHazard: THREE.Material;
   readonly mission: number;
   private pads: Pad[];
+  /** Wasserfläche, falls die Mission eine hat */
+  water: THREE.Mesh | null = null;
+  /** Höhenraster des Geländes: vorn fein (alle 2 m), ab SEAM nach hinten grob und gleichmäßig, damit ferne Grate nicht streifig werden */
+  private hf: Field[] = [];
 
   constructor(private sim: Sim) {
     const m = (this.mission = sim.cur[H.mission]);
@@ -118,6 +112,7 @@ export class Level {
     for (const p of sim.pads()) this.pad(p, m);
     if (m === Mission.City) this.cityBack();
     if (m === Mission.School) this.forest();
+    if (m !== Mission.Tunnel && m !== Mission.City) this.boulders(m);
     if (m === Mission.Everest) this.camps();
     if (m === Mission.Tunnel) this.tunnelPad();
     this.sync();
@@ -165,28 +160,82 @@ export class Level {
       const lake = THREE.MathUtils.smoothstep(16 - s, 0, 14) * (1 - THREE.MathUtils.smoothstep(d, 190, 330));
       const far = THREE.MathUtils.smoothstep(d, 110, 520);
       const ridge = 1 - Math.abs(fbm2(x * 0.0042 + 7, z * 0.0042, 31, 5) * 2 - 1);
-      return s + local * (1 - lake) + far * (ridge * ridge * 250 - 26) - drop * (1 - lake) * (1 - THREE.MathUtils.smoothstep(14 - s, 0, 6));
+      const crag = (fbm2(x * 0.019, z * 0.019, 91, 3) - 0.5) * (22 + 60 * ridge) * far;
+      return s + local * (1 - lake) + far * (ridge * ridge * 250 - 26) + crag - drop * (1 - lake) * (1 - THREE.MathUtils.smoothstep(14 - s, 0, 6));
     }
     if (m === Mission.Everest) {
       const far = THREE.MathUtils.smoothstep(d, 40, 460);
       const ridge = 1 - Math.abs(fbm2(x * 0.0036 + 3, z * 0.0036, 51, 4) * 2 - 1);
-      return s * (1 - far * 0.45) + local * 1.2 + far * (Math.pow(ridge, 2.4) * 250 - 60) - drop;
+      const crag = (1 - Math.abs(fbm2(x * 0.017, z * 0.017, 93, 3) * 2 - 1) - 0.55) * (18 + 75 * ridge) * far;
+      return s * (1 - far * 0.45) + local * 1.2 + far * (Math.pow(ridge, 2.4) * 250 - 60) + crag - drop;
     }
     if (m === Mission.Commando) {
       const far = THREE.MathUtils.smoothstep(d, 60, 420);
-      return s + local * 0.7 + far * (fbm2(x * 0.006, z * 0.006, 71, 5) * 95 - 18) - drop;
+      const mesa = fbm2(x * 0.006, z * 0.006, 71, 5);
+      return s + local * 0.7 + far * (mesa * 95 - 18 + THREE.MathUtils.smoothstep(mesa, 0.5, 0.58) * 26 + (fbm2(x * 0.03, z * 0.03, 95, 3) - 0.5) * 12) - drop;
     }
     return g;
   }
+  /** Geländehöhe aus dem Raster (schnell, für Bewuchs, Schatten und Ufer) */
+  private at(x: number, z: number) {
+    const { xa, dx, nx, zs, h } = this.hf[z < SEAM ? 1 : 0], nz = zs.length;
+    const fx = Math.min(nx - 1.001, Math.max(0, (x - xa) / dx)), i = Math.floor(fx), u = fx - i;
+    let a = 0, b = nz - 1;
+    while (b - a > 1) { const c = (a + b) >> 1; if (zs[c] > z) b = c; else a = c; }
+    const v = Math.min(1, Math.max(0, (z - zs[a]) / (zs[b] - zs[a]))), o = i * nz + a;
+    return (h[o] * (1 - u) + h[o + nz] * u) * (1 - v) + (h[o + 1] * (1 - u) + h[o + nz + 1] * u) * v;
+  }
   private terrain(m: number) {
     const { x0, x1 } = { x0: this.sim.cur[H.x0], x1: this.sim.cur[H.x1] };
-    const zs = [-640, -500, -400, -320, -260, -210, -170, -140, -112, -90, -72, -56, -43, -32, -23, -15, -9, -4, 0, ZF, 6, 9, 14, 21, 31, 44];
-    const step = 220;
-    for (let a = x0 - 330; a < x1 + 330; a += step) this.mesh(grid(range(a, a + step, 2), zs, (x, z) => this.height(m, x, z)), this.mGround, this.group, m !== Mission.City);
+    const xa = x0 - 336, span = Math.ceil((x1 + 336 - xa) / 224) * 224;
+    const far: number[] = [];
+    for (let z = -660, st = 17; z < SEAM - 3; z += st, st = Math.max(6, st * 0.955)) far.push(z);
+    far.push(SEAM);
+    const field = (dx: number, zs: number[]): Field => ({ xa, dx, nx: span / dx + 1, zs, h: new Float32Array((span / dx + 1) * zs.length) });
+    const fields = [field(2, [SEAM, -55, -48, -42, -36, -31, -26, -22, -18, -15, -12, -9, -6.5, -4, 0, ZF, 6, 9, 14, 21, 31, 44]), field(8, far)];
+    this.hf = fields;
+    for (const f of [fields[1], fields[0]]) for (let i = 0; i < f.nx; i++) for (let j = 0; j < f.zs.length; j++) {
+      // An der Naht übernimmt das feine Raster die Höhen des groben, sonst klafft dort ein Spalt
+      f.h[i * f.zs.length + j] = f.dx === 2 && j === 0 ? this.at(xa + i * 2, SEAM - 1e-3) : this.height(m, xa + i * f.dx, f.zs[j]);
+    }
+    // Normalen über beide Raster hinweg und vorberechnetes Licht: Die Schattenkarte reicht nur um die
+    // Spielebene, die Berge dahinter beschatten sich über aBake (x Sonne, y Umgebungslicht).
+    const sd = new THREE.Vector3(...MOODS[m].sunDir).normalize();
+    const T = [5, 11, 19, 30, 45, 66, 95, 135, 190, 260], R = [[7, 0], [-7, 0], [0, 7], [0, -7], [20, 14], [-20, 14], [20, -14], [-20, -14]];
+    for (const f of fields) {
+      const nz = f.zs.length, per = 224 / f.dx, nor = new Float32Array(f.nx * nz * 3), bake = new Float32Array(f.nx * nz * 2);
+      for (let i = 0; i < f.nx; i++) for (let j = 0; j < nz; j++) {
+        const o = i * nz + j, x = xa + i * f.dx, z = f.zs[j], y = f.h[o], ez = Math.max(2, Math.min(f.dx, j > 0 ? z - f.zs[j - 1] : 8));
+        const dx = (this.at(x + f.dx, z) - this.at(x - f.dx, z)) / (2 * f.dx), dz = (this.at(x, z + ez) - this.at(x, z - ez)) / (2 * ez), l = Math.hypot(dx, 1, dz);
+        nor[o * 3] = -dx / l; nor[o * 3 + 1] = 1 / l; nor[o * 3 + 2] = -dz / l;
+        let occ = 0, amb = 0;
+        if (m !== Mission.City) {
+          for (const t of T) occ = Math.max(occ, (this.at(x + sd.x * t, z + sd.z * t) - (y + 0.8 + sd.y * t)) / (t * 0.1 + 1.5));
+          for (const [rx, rz] of R) amb += Math.max(0, (this.at(x + rx * f.dx * 0.5, z + rz * f.dx * 0.5) - y) / (Math.hypot(rx, rz) * f.dx * 0.5));
+        }
+        bake[o * 2] = 1 - Math.min(1, Math.max(0, occ)); bake[o * 2 + 1] = 1 - Math.min(0.55, amb * 0.11);
+      }
+      for (let c = 0; c < span / 224; c++) {
+        const a = c * per * nz, n = (per + 1) * nz, pos = new Float32Array(n * 3), idx: number[] = [];
+        for (let i = 0; i <= per; i++) for (let j = 0; j < nz; j++) pos.set([xa + (c * per + i) * f.dx, f.h[a + i * nz + j], f.zs[j]], (i * nz + j) * 3);
+        for (let i = 0; i < per; i++) for (let j = 0; j < nz - 1; j++) { const p = i * nz + j; idx.push(p, p + 1, p + nz, p + 1, p + nz + 1, p + nz); }
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        g.setAttribute('normal', new THREE.BufferAttribute(nor.slice(a * 3, (a + n) * 3), 3));
+        g.setAttribute('aBake', new THREE.BufferAttribute(bake.slice(a * 2, (a + n) * 2), 2));
+        g.setIndex(idx);
+        this.mesh(g, this.mGround, this.group, m !== Mission.City && f.dx === 2);
+      }
+    }
     const w = this.sim.cur[H.water];
     if (w > -900) {
-      const o = this.mesh(new THREE.PlaneGeometry(1500, 620).rotateX(-Math.PI / 2), waterMaterial(), this.group, false);
-      o.position.set((x0 + x1) / 2, w, -270);
+      // Wassertiefe als Textur: daraus entstehen flaches, klares Ufer, Schaumsaum und dunkle Tiefe
+      const tw = 512, th = 256, z0 = far[0], z1 = 44, xb = xa + span, d = new Uint8Array(tw * th);
+      for (let v = 0; v < th; v++) for (let u = 0; u < tw; u++) d[v * tw + u] = Math.min(255, Math.max(0, ((w - this.at(xa + ((u + 0.5) / tw) * (xb - xa), z0 + ((v + 0.5) / th) * (z1 - z0))) / 6) * 255));
+      const t = new THREE.DataTexture(d, tw, th, THREE.RedFormat);
+      t.minFilter = t.magFilter = THREE.LinearFilter; t.needsUpdate = true;
+      this.water = this.mesh(new THREE.PlaneGeometry(xb - xa, z1 - z0).rotateX(-Math.PI / 2), waterMaterial(t, new THREE.Vector4(xa, z0, xb - xa, z1 - z0)), this.group, false);
+      this.water.position.set((xa + xb) / 2, w, (z0 + z1) / 2);
     }
   }
 
@@ -256,25 +305,81 @@ export class Level {
     this.mesh(mergeGeometries(poles)!, this.mSteel);
   }
 
+  /** Wald: Nadelbäume bis zur Baumgrenze, am Ufer Laubbäume. Nah mit Schatten, fern vereinfacht. */
   private forest() {
-    const cone = mergeGeometries([
-      new THREE.ConeGeometry(1.7, 3.2, 8).translate(0, 2.4, 0), new THREE.ConeGeometry(1.35, 2.9, 8).translate(0, 4.1, 0),
-      new THREE.ConeGeometry(0.9, 2.6, 8).translate(0, 5.8, 0), new THREE.CylinderGeometry(0.2, 0.26, 1.4, 6).translate(0, 0.5, 0),
-    ])!;
-    const n = 1500, im = new THREE.InstancedMesh(cone, plain(0xffffff, 0.95), n), o = new THREE.Object3D(), c = new THREE.Color();
-    const w = this.sim.cur[H.water], x1 = this.sim.cur[H.x1];
-    let k = 0;
-    for (let i = 0; i < n * 5 && k < n; i++) {
-      const x = -230 + noise2(i, 0.5, 1) * 0 + Math.random() * (x1 + 460), front = Math.random() < 0.1;
-      const z = front ? 13 + Math.random() * 14 : -13 - Math.pow(Math.random(), 1.5) * 260;
-      if (this.sim.pads().some((p) => x > p.x0 - 14 && x < p.x1 + 14) && z > -44) continue;
-      const y = this.height(Mission.School, x, z), sl = Math.abs(this.height(Mission.School, x + 1, z) - this.height(Mission.School, x - 1, z));
-      if (y < w + 2.2 || sl > 1.9 || y > 115 || noise2(x * 0.03, z * 0.03, 5) < 0.42) continue;
-      o.position.set(x, y - 0.3, z); o.rotation.y = Math.random() * 6; o.scale.setScalar((front ? 0.5 : 0.75) + Math.random() * 0.8); o.scale.y *= 0.9 + Math.random() * 0.4; o.updateMatrix();
-      im.setMatrixAt(k, o.matrix);
-      im.setColorAt(k++, c.setHSL(0.27 + Math.random() * 0.08, 0.32 + Math.random() * 0.15, 0.10 + Math.random() * 0.08));
+    const tint = (g: THREE.BufferGeometry, f: (x: number, y: number, z: number) => [number, number, number]) => {
+      const p = g.attributes.position, c = new Float32Array(p.count * 3);
+      for (let i = 0; i < p.count; i++) c.set(f(p.getX(i), p.getY(i), p.getZ(i)), i * 3);
+      g.setAttribute('color', new THREE.BufferAttribute(c, 3)); return g;
+    };
+    const trunk = (r: number, h: number) => tint(new THREE.CylinderGeometry(r * 0.6, r, h, 6, 1, true).translate(0, h / 2 - 0.3, 0), () => [0.55, 0.36, 0.3]);
+    const conifer = (tiers: number, seg: number) => {
+      const parts = [trunk(0.26, 2.4)];
+      for (let k = 0; k < tiers; k++) {
+        const t = k / (tiers - 1), r = 1.95 * (1 - t * 0.8), hh = 2.5 - t * 0.9, y = 1.3 + t * 4.9;
+        const g = new THREE.ConeGeometry(r, hh, seg, 2, true).translate(0, y + hh / 2, 0), p = g.attributes.position;
+        for (let i = 0; i < p.count; i++) {
+          const x = p.getX(i), z = p.getZ(i), rad = Math.hypot(x, z) / r, a = Math.atan2(z, x);
+          const j = 1 + (noise2(a * 2.2 + k * 7, k * 3.1, 9) - 0.5) * 0.55 * rad;
+          p.setXYZ(i, x * j, p.getY(i) - rad * rad * 0.38, z * j);
+        }
+        g.computeVertexNormals();
+        parts.push(tint(g, (x, _y, z) => { const q = 0.5 + 0.5 * Math.min(1, Math.hypot(x, z) / r); return [q, q, q]; }));
+      }
+      return mergeGeometries(parts)!;
+    };
+    const broad = () => {
+      const parts = [trunk(0.3, 3.2)];
+      for (const [x, y, z, r] of [[0, 4.6, 0, 2.1], [1.2, 3.8, 0.4, 1.5], [-1.1, 3.9, -0.5, 1.6], [0.2, 5.6, -0.6, 1.4], [-0.3, 3.6, 1.1, 1.4]]) {
+        const g = new THREE.SphereGeometry(r, 7, 5), p = g.attributes.position;
+        for (let i = 0; i < p.count; i++) { const j = 0.82 + noise2(p.getX(i) * 1.7 + x * 5, p.getY(i) * 1.7 + p.getZ(i), 13) * 0.4; p.setXYZ(i, p.getX(i) * j, p.getY(i) * j * 0.85, p.getZ(i) * j); }
+        g.computeVertexNormals(); g.translate(x, y, z);
+        parts.push(tint(g, (_x, yy) => { const q = 0.55 + 0.45 * Math.min(1, Math.max(0, (yy - y + r) / (2 * r))); return [q, q, q]; }));
+      }
+      return mergeGeometries(parts)!;
+    };
+    const mat = foliageMaterial(), w = this.sim.cur[H.water], x1 = this.sim.cur[H.x1], o = new THREE.Object3D(), c = new THREE.Color();
+    const kinds = [
+      { g: conifer(6, 9), n: 1100, near: true, leaf: false }, { g: conifer(3, 6), n: 2600, near: false, leaf: false },
+      { g: broad(), n: 260, near: true, leaf: true }, { g: broad(), n: 320, near: false, leaf: true },
+    ];
+    for (const kd of kinds) {
+      const im = new THREE.InstancedMesh(kd.g, mat, kd.n);
+      let k = 0;
+      for (let i = 0; i < kd.n * 8 && k < kd.n; i++) {
+        const x = -230 + Math.random() * (x1 + 460), front = kd.near && Math.random() < 0.16;
+        const z = front ? 13 + Math.random() * 14 : kd.near ? -13 - Math.pow(Math.random(), 1.3) * 80 : -93 - Math.pow(Math.random(), 1.35) * 400;
+        if (this.pads.some((p) => x > p.x0 - 14 && x < p.x1 + 14) && z > -44) continue;
+        const y = this.at(x, z), sl = Math.abs(this.at(x + 1.5, z) - this.at(x - 1.5, z)) / 3 + Math.abs(this.at(x, z + 2) - this.at(x, z - 2)) / 4;
+        const line = 1 - THREE.MathUtils.smoothstep(y, 78, 122);
+        if (y < w + (kd.leaf ? 1.2 : 2.2) || sl > 0.95 || Math.random() > line) continue;
+        if (kd.leaf ? y > w + 16 || noise2(x * 0.02, z * 0.02, 8) < 0.45 : noise2(x * 0.03, z * 0.03, 5) < 0.4) continue;
+        const sc = ((front ? 0.5 : 0.75) + Math.random() * 0.8) * (0.55 + 0.45 * line);
+        o.position.set(x, y - 0.3, z); o.rotation.y = Math.random() * 6; o.scale.set(sc, sc * (0.9 + Math.random() * 0.45), sc); o.updateMatrix();
+        im.setMatrixAt(k, o.matrix);
+        im.setColorAt(k++, kd.leaf ? c.setHSL(0.22 + Math.random() * 0.08, 0.36 + Math.random() * 0.14, 0.13 + Math.random() * 0.07) : c.setHSL(0.27 + Math.random() * 0.09, 0.32 + Math.random() * 0.16, 0.12 + Math.random() * 0.08));
+      }
+      im.count = k; im.castShadow = kd.near; im.receiveShadow = true; im.frustumCulled = false;
+      this.group.add(im);
     }
-    im.count = k; im.castShadow = true; im.receiveShadow = true;
+  }
+  /** Lose Felsbrocken abseits der Spielebene, damit Hänge und Ufer nicht glatt wirken */
+  private boulders(m: number) {
+    const g = new THREE.SphereGeometry(1, 8, 6), p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) { const j = 0.72 + fbm2(p.getX(i) * 1.9 + 3, p.getY(i) * 1.9 + p.getZ(i) * 1.3, 17, 3) * 0.6; p.setXYZ(i, p.getX(i) * j, p.getY(i) * j * 0.72, p.getZ(i) * j); }
+    g.computeVertexNormals();
+    const n = 420, im = new THREE.InstancedMesh(g, this.mRock, n), o = new THREE.Object3D(), w = this.sim.cur[H.water], x1 = this.sim.cur[H.x1];
+    let k = 0;
+    for (let i = 0; i < n * 6 && k < n; i++) {
+      const x = -230 + Math.random() * (x1 + 460), z = Math.random() < 0.2 ? 9 + Math.random() * 22 : -9 - Math.pow(Math.random(), 1.6) * 170;
+      if (this.pads.some((q) => x > q.x0 - 12 && x < q.x1 + 12) && z > -30) continue;
+      const y = this.at(x, z);
+      if (y < w + 0.2 || noise2(x * 0.05, z * 0.05, 23) < 0.5) continue;
+      const sc = 0.35 + Math.pow(Math.random(), 2.2) * (m === Mission.Everest ? 3.4 : 2.4);
+      o.position.set(x, y - sc * 0.25, z); o.rotation.set(Math.random() * 0.6, Math.random() * 6, Math.random() * 0.6); o.scale.set(sc * (0.8 + Math.random() * 0.6), sc, sc * (0.8 + Math.random() * 0.6)); o.updateMatrix();
+      im.setMatrixAt(k++, o.matrix);
+    }
+    im.count = k; im.castShadow = true; im.receiveShadow = true; im.frustumCulled = false;
     this.group.add(im);
   }
 

@@ -1,6 +1,7 @@
 import wasmUrl from './sim.wasm';
 import { BTN, C, Ev, H, idle, Kind, Mission, Mode, O_EV, O_PEOPLE, PAD_BASE, PEOPLE_STRIDE, Phase, Sim, St, type PadInput } from './sim';
 import { View } from './gfx/view';
+import type { Forecast } from './gfx/weather';
 import { Controls, type Role, type Steer } from './input';
 import { Sound } from './audio';
 import { Reporter } from './report';
@@ -28,8 +29,8 @@ const ROLES: Record<number, [Role, Role]> = {
 };
 
 // ---------- Gespeichertes ----------
-interface Store { best: Record<string, number>; stage: Record<string, number>; steer: Steer; sound: boolean; gfx: string; seenTips: boolean }
-const store: Store = { best: {}, stage: {}, steer: 'keys', sound: true, gfx: 'auto', seenTips: false };
+interface Store { best: Record<string, number>; stage: Record<string, number>; steer: Steer; sound: boolean; gfx: string; seenTips: boolean; wx: Forecast }
+const store: Store = { best: {}, stage: {}, steer: 'keys', sound: true, gfx: 'auto', seenTips: false, wx: 'auto' };
 try { Object.assign(store, JSON.parse(localStorage.getItem('rescuecopter') ?? '{}')); } catch { /* privat surfen */ }
 const save = () => { try { localStorage.setItem('rescuecopter', JSON.stringify(store)); } catch { /* egal */ } };
 
@@ -223,6 +224,7 @@ function hud() {
   sound.warn(fly && !paused && (lowN || (lowF && g(C.fuel) > 0)), performance.now() / 1000);
   const speed = Math.hypot(g(C.vx), g(C.vy)), fire = mission === Mission.Tunnel ? Math.max(0, 1 - (g(C.x) - c[H.chaser]) / 90) : 0;
   sound.engine(g(C.alive) ? g(C.n) : 0, g(C.alive) ? g(C.n1) : 0, g(C.thrust), speed, w, fire, isOver ? 0.25 : 1);
+  sound.weather(view.weather.raining, w, isOver ? 0.4 : 1);
   pads.forEach((p, k) => { const h = mode === Mode.Duo ? (link ? me : k) : 0; p.draw(sim.heli(h, C.hover), sim.heli(h, C.ropeOut) > 0, c[H.jetsLeft]); });
   const t = tip(); if (cache.get('tip') !== t) { cache.set('tip', t); $('tip').textContent = t; $('tip').hidden = !t; }
   arrow(i, fly);
@@ -371,10 +373,11 @@ function bind() {
     else pause(false);
   };
   $('toSettings').onclick = () => { show('pause', false); show('settings', true); };
-  $('quit').onclick = () => { isOver = false; sound.suspend(false); sound.engine(0, 0, 0, 0, 0, 0, 0); toMenu(); };
+  $('quit').onclick = () => { isOver = false; sound.suspend(false); sound.engine(0, 0, 0, 0, 0, 0, 0); sound.weather(0, 0, 0); toMenu(); };
   seg('setSteer', () => store.steer, (v) => { store.steer = v as Steer; if (playing) { const r = ROLES[mode]; setPads(mode === Mode.Solo ? [[r[0], 0]] : link ? [[r[me], me as 0 | 1]] : [[r[0], 0], [r[1], 1]]); } });
   seg('setSound', () => (store.sound ? '1' : '0'), (v) => { store.sound = v === '1'; sound.set(store.sound); });
   seg('setGfx', () => store.gfx, (v) => { store.gfx = v; applyGfx(); });
+  seg('setWx', () => store.wx, (v) => { store.wx = v as Forecast; view.weather.forecast = store.wx; });
   addEventListener('keydown', (e) => { if (e.code === 'Escape' && !reporter.open && playing && !isOver) pause(!paused); });
   addEventListener('resize', () => view.resize());
   document.addEventListener('visibilitychange', () => {
@@ -395,7 +398,8 @@ async function boot() {
   sim.start(mission, 1, Mode.Solo, 1);
   view = new View($<HTMLCanvasElement>('c'), sim);
   reporter = new Reporter(view, sim, bytes, () => ({ steer: store.steer, coop: link ? `zwei Geräte, Spieler ${me + 1}` : mode ? 'ein Gerät' : '' }), () => { last = performance.now(); });
-  applyGfx(); bind(); attract(); drawMenu();
+  applyGfx(); view.weather.forecast = store.wx; view.weather.onThunder = (v, d) => sound.thunder(v, d);
+  bind(); attract(); drawMenu();
   Object.assign(window, { rescuecopter: { sim, view, begin, reporter, state: () => ({ playing, paused, mission, mode, linked: !!link }) } });
   last = performance.now(); requestAnimationFrame(frame);
   $('load').remove();

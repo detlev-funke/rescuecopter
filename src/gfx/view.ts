@@ -3,8 +3,9 @@ import { C, Ev, H, HELI_STRIDE, Kind, Mission, Mode, NODES, O_EV, O_GUNS, O_HELI
 import { Flakes, Particles } from './particles';
 import { glow, glowTexture, Helicopter, LIVERIES, SKID_X, SKID_Y } from './helicopter';
 import { Level } from './level';
-import { initShared, plain, shared } from './materials';
-import { MOODS, Sky } from './sky';
+import { initShared, mirror, plain, shared } from './materials';
+import { Sky } from './sky';
+import { Weather } from './weather';
 import { Crowd } from './people';
 
 export type Focus = 'heli0' | 'heli1' | 'runner' | 'both';
@@ -16,6 +17,9 @@ export class View {
   readonly cam = new THREE.PerspectiveCamera(28, 2, 2, 1600);
   private scene = new THREE.Scene();
   private sky: Sky;
+  readonly weather: Weather;
+  private refl: THREE.WebGLRenderTarget | null = null; private rcam = new THREE.PerspectiveCamera();
+  private clip = [new THREE.Plane(new THREE.Vector3(0, 1, 0), 0)]; private noClip: THREE.Plane[] = [];
   private sun = new THREE.DirectionalLight(0xffffff, 3);
   private hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
   private fx = new Particles();
@@ -47,6 +51,8 @@ export class View {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     initShared();
     this.sky = new Sky(this.renderer);
+    this.weather = new Weather(this.sky, this.scene, this.renderer, this.sun, this.hemi);
+    this.scene.fog = new THREE.Fog(0x808080, 100, 0.001);
     const s = this.sun.shadow;
     s.mapSize.set(2048, 2048); s.bias = -0.0006; s.normalBias = 0.12;
     Object.assign(s.camera, { left: -75, right: 75, top: 60, bottom: -60, near: 10, far: 420 });
@@ -54,7 +60,7 @@ export class View {
     this.shots = new THREE.InstancedMesh(new THREE.PlaneGeometry(3.6, 0.5), new THREE.MeshBasicMaterial({ map: glowTexture(), color: 0xffc070, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, fog: false }), 96);
     this.shots.frustumCulled = false; this.shots.count = 0;
     this.fire = this.fireWall();
-    this.scene.add(this.sky.mesh, this.sun, this.sun.target, this.hemi, this.fx.points, this.flakes.points, this.crowd.group, this.shots, this.flash, this.fire);
+    this.scene.add(this.sky.mesh, this.sun, this.sun.target, this.hemi, this.fx.points, this.flakes.points, this.crowd.group, this.shots, this.flash, this.fire, this.weather.group);
     this.resize();
   }
 
@@ -67,6 +73,7 @@ export class View {
     this.cam.updateProjectionMatrix();
     const px = (h * this.renderer.getPixelRatio()) / (2 * Math.tan((this.cam.fov * Math.PI) / 360));
     this.fx.u.px.value = px; this.flakes.u.px.value = px;
+    this.refl?.setSize(Math.max(2, Math.round(w * this.renderer.getPixelRatio() * 0.5)), Math.max(2, Math.round(h * this.renderer.getPixelRatio() * 0.5)));
   }
   /** Andere Simulation zeigen (Rückblick im Fehlerbericht) */
   use(s: Sim) { if (s !== this.sim) { this.sim = s; this.levelV = -1; } }
@@ -94,22 +101,17 @@ export class View {
   }
 
   private rebuild() {
-    const { sim, scene } = this, m = sim.cur[H.mission], mood = MOODS[m], mode = sim.cur[H.mode];
+    const { sim, scene } = this, m = sim.cur[H.mission], mode = sim.cur[H.mode];
     if (this.level) { scene.remove(this.level.group); this.level.dispose(); }
     this.level = new Level(sim);
     scene.add(this.level.group);
+    this.weather.start(m, sim.cur[H.seed], sim.cur[H.stage]);
     if (this.mission !== m) {
       this.mission = m;
-      this.sky.apply(mood, scene);
-      this.renderer.toneMappingExposure = mood.exposure;
-      scene.fog = new THREE.Fog(new THREE.Color(mood.low).multiplyScalar(0.92), 100, 1000);
-      this.sun.color.set(mood.sun === 0 ? 0x9fb4d0 : mood.sun); this.sun.intensity = mood.sunI;
-      this.hemi.color.set(mood.hemiSky); this.hemi.groundColor.set(mood.hemiGround); this.hemi.intensity = mood.hemiI;
-      shared.uLit.value = mood.lit;
       const f = this.flakes;
-      f.points.visible = m === Mission.Everest || m === Mission.Commando || m === Mission.Tunnel;
-      f.u.col.value.set(m === Mission.Everest ? 0xffffff : m === Mission.Tunnel ? 0xffa860 : 0xc8a878);
-      f.u.a.value = m === Mission.Everest ? 0.85 : 0.35; f.u.s.value = m === Mission.Everest ? 0.34 : 0.16;
+      f.points.visible = m === Mission.Commando || m === Mission.Tunnel;
+      f.u.col.value.set(m === Mission.Tunnel ? 0xffa860 : 0xc8a878);
+      f.u.a.value = 0.35; f.u.s.value = 0.16;
       this.fx.u.light.value.set(m === Mission.Commando ? 0x5a6a86 : m === Mission.Tunnel ? 0x6a5a50 : m === Mission.City ? 0xf0c0a0 : 0xffffff);
     }
     for (const h of this.helis) scene.remove(h.root);
@@ -239,11 +241,10 @@ export class View {
     const side = this.menu ? -vw * 0.2 * Math.min(1, Math.max(0, asp - 0.9)) : 0, up = this.menu ? (asp < 1 ? -4.2 : 0.8) : -2.2;
     this.cam.position.set(this.fp.x + this.lead + side + Math.sin(t * 61) * sh, this.fp.y + up + dist * 0.075 + Math.cos(t * 53) * sh, dist);
     this.cam.rotation.set(-0.075, 0, 0);
-    const fog = this.scene.fog as THREE.Fog, [fa, fb] = MOODS[this.mission].fog;
-    fog.near = dist + fa; fog.far = dist + fb;
     this.cam.updateMatrixWorld();
-    this.sky.update(this.cam);
-    const d = MOODS[this.mission].sunDir, s = this.sun;
+    const wx = this.weather, wy = c[H.water] > -900 ? c[H.water] : this.mission === Mission.Everest ? this.fp.y - 45 : sim.ground(this.fp.x) - 4;
+    wx.update(dt, c[H.time], wind, this.cam, dist, wy, this.zoom / (this.canvas.height || 600), this.quality);
+    const d = this.sky.u.uLight.value.toArray(), s = this.sun;
     const sx = Math.round(this.cam.position.x / 2) * 2, sy = Math.round(this.fp.y / 2) * 2;
     s.target.position.set(sx, sy - 8, -12);
     s.position.set(sx + d[0] * 180, sy - 8 + d[1] * 180, -12 + d[2] * 180);
@@ -309,11 +310,39 @@ export class View {
       if (puff && Math.abs(x - this.cam.position.x) < 90) for (let q = 0; q < 2; q++) fx.add({ x: x - 3, y: this.fp.y + Math.random() * 50 - 25, z: 1, vx: 14 + Math.random() * 14, vy: Math.random() * 6, life: 0.6 + Math.random() * 0.6, size: 0.5, color: 0xffa040, add: 1 });
     }
     const f = this.flakes.u;
-    f.t.value.x += (wind + (this.mission === Mission.Tunnel ? -3 : 0)) * dt * 1.5; f.t.value.y -= dt * (this.mission === Mission.Everest ? 3.2 : 0.5);
+    f.t.value.x += (wind + (this.mission === Mission.Tunnel ? -3 : 0)) * dt * 1.5; f.t.value.y -= dt * 0.5;
     f.c.value.copy(this.cam.position); f.c.value.y -= 5;
+    // Regen spritzt auf dem Boden der Spielebene auf
+    if (puff && wx.raining > 0.15) for (let q = 0; q < 1 + wx.raining * 5; q++) {
+      const x = this.cam.position.x + (Math.random() - 0.5) * vw * 1.1, y = sim.ground(x);
+      if (y > this.cam.position.y - this.zoom * 0.6) fx.add({ x, y: y + 0.1, z: Math.random() * 6 - 3, vx: Math.random() * 2 - 1, vy: 1.6 + Math.random() * 1.4, life: 0.22, size: 0.3, grow: 1.6, color: 0xcfd8e0, alpha: 0.35, g: 9 });
+    }
     fx.update(dt, wind);
+    this.mirror();
     this.renderer.render(this.scene, this.cam);
     this.adapt(dt);
+  }
+
+  /** Der See spiegelt Berge, Wald und Himmel: die Szene einmal von unterhalb der Wasserfläche gesehen, in halber Auflösung. */
+  private mirror() {
+    const water = this.level?.water, on = !!water && this.quality > 1;
+    mirror.uReflOn.value = on ? 1 : 0;
+    if (!on || !water) return;
+    const r = this.renderer, c = this.cam, v = this.rcam, w = water.position.y;
+    if (!this.refl) {
+      const half = r.extensions.has('EXT_color_buffer_float') || r.extensions.has('EXT_color_buffer_half_float');
+      this.refl = new THREE.WebGLRenderTarget(2, 2, { type: half ? THREE.HalfFloatType : THREE.UnsignedByteType, depthBuffer: true });
+      mirror.uRefl.value = this.refl.texture; this.resize();
+    }
+    v.fov = c.fov; v.aspect = c.aspect; v.near = c.near; v.far = c.far; v.updateProjectionMatrix();
+    v.position.set(c.position.x, 2 * w - c.position.y, c.position.z); v.rotation.set(-c.rotation.x, 0, 0); v.updateMatrixWorld();
+    mirror.uReflM.value.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1).multiply(v.projectionMatrix).multiply(v.matrixWorldInverse);
+    const hide = [water, this.fx.points, this.flakes.points, this.weather.group, this.shots], was = hide.map((o) => o.visible), auto = r.shadowMap.autoUpdate;
+    hide.forEach((o) => { o.visible = false; });
+    this.clip[0].constant = -w + 0.15; r.clippingPlanes = this.clip; r.shadowMap.autoUpdate = false;
+    r.setRenderTarget(this.refl); r.render(this.scene, v); r.setRenderTarget(null);
+    r.clippingPlanes = this.noClip; r.shadowMap.autoUpdate = auto;
+    hide.forEach((o, i) => { o.visible = was[i]; });
   }
 
   /** Wie tief stünden die Kufen im Boden? Um so viel federt das Gestell sichtbar ein. */
