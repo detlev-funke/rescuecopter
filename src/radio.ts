@@ -1,5 +1,6 @@
 // Funk im Flug: kurze Untertitel am Bildrand, ausgelöst vom echten Zustand der Simulation. Der Flug wartet nie darauf.
 import { C, Due, Ev, H, HELI_STRIDE, Kind, Mission, O_HELI, Phase, Q, Trouble, type Sim } from './sim';
+import { worst } from './damage-hud';
 import { RADIO, type Call, type Cue } from './story';
 
 /** Vorrang: 1 Bemerkung, 2 Lage, 3 darf andere unterbrechen. Pause ist die Stille danach in Sekunden. */
@@ -58,7 +59,7 @@ export class Radio {
     const air = g(C.agl) > 2;
     if (air) this.say('start', 2, true);
     // Tank und Zelle: nur beim Unterschreiten, damit nichts leiert
-    const f = g(C.fuel), h = g(C.health);
+    const f = g(C.fuel), h = worst(this.sim, heli);
     if (this.mission !== Mission.Tunnel) {
       if (f < 0.25 && this.fuel >= 0.25) this.say('fuelLow', 2);
       if (f < 0.07 && this.fuel >= 0.07) this.say('fuelOut', 3);
@@ -107,8 +108,8 @@ export class Radio {
       case Ev.Late: if (v < 0) this.say('medicLate', 2); break;
       case Ev.Event: { const cue = ({ [Trouble.Call]: 'extra', [Trouble.Gust]: 'gust', [Trouble.Pad]: 'padShut', [Trouble.Open]: 'padOpen', [Trouble.Fall]: 'rockFall' } as Record<number, Cue>)[v]; if (cue) this.say(cue, 3); break; }
       // Schäden: 21 Stoß, 23 Blatt
-      case 21: this.say('bump', 1, true); break;
-      case 23: this.say('blade', 2, true); break;
+      case Ev.Bump: if (v > 3) this.say('bump', 1, true); break;
+      case Ev.Blade: this.say('blade', 2, true); break;
       case Ev.Found: this.say('found', 3); break;
       case Ev.Clue: if (v < Q.Deer) this.say('clue', 2); break;
       case Ev.Flare: this.say('flare', 2, true); break;

@@ -1,5 +1,6 @@
 //! Spielregeln: Missionen, Personen, Punkte, Geschütze, Koop-Rollen.
 use crate::drama::Drama;
+use crate::damage::*;
 use crate::heli::*;
 use crate::math::*;
 use crate::search::*;
@@ -55,6 +56,10 @@ pub const E_FOUND: f32 = 25.0;
 pub const E_CLUE: f32 = 26.0;
 pub const E_BEEP: f32 = 27.0;
 pub const E_FLARE: f32 = 28.0;
+pub const E_SCRAPE: f32 = 21.0;
+pub const E_BUMP: f32 = 22.0;
+pub const E_BLADE: f32 = 23.0;
+pub const E_PART: f32 = 24.0;
 
 pub const S_WAIT: u8 = 0;
 pub const S_HANG: u8 = 2;
@@ -292,8 +297,15 @@ impl Game {
         for i in 0..nh {
             if self.h[i].alive {
                 self.fly(i, inp, edge);
+            } else {
+                for s in 0..SUB {
+                    let h = &mut self.h[i];
+                    h.wreck_step(&self.w, self.level_t + s as f32 * DT / SUB as f32, DT / SUB as f32);
+                }
+                self.marks(i);
             }
         }
+        self.brush();
         if self.phase == PH_FLY || self.phase == PH_CLEAR {
             self.run_people(inp, edge);
         }
@@ -325,7 +337,7 @@ impl Game {
                 self.stage += 1;
                 self.load();
             }
-            PH_CRASH if self.ptime > 2.8 => {
+            PH_CRASH if self.ptime > 3.2 => {
                 if self.lives == 0 {
                     self.phase = PH_OVER;
                     self.ptime = 0.0;
@@ -348,12 +360,20 @@ impl Game {
         }
     }
 
-    fn crash(&mut self, i: usize) {
+    /// Hubschrauber verloren. Ob er explodiert, entscheiden Feuer, Tempo und Sprit; sonst bleibt nur ein Wrack.
+    fn crash(&mut self, i: usize, boom: bool) {
         let h = &mut self.h[i];
         h.alive = false;
         h.rope_l = 0.0;
+        h.engine = false;
+        h.dmg.exploded = boom;
+        h.dmg.repairing = false;
+        if boom {
+            h.break_rotor(0.0, 4.0);
+            h.om += 1.2 * h.dir;
+        }
         let (x, y) = (h.x, h.y);
-        self.emit(E_CRASH, x, y, 0.0);
+        self.emit(E_CRASH, x, y, boom as u32 as f32);
         if self.phase == PH_FLY {
             self.phase = PH_CRASH;
             self.ptime = 0.0;
@@ -382,6 +402,7 @@ impl Game {
         }
         let endless = self.mission == M_TUNNEL;
         let (mut touch, mut crash) = (None, false);
+        self.h[i].dmg.shock = 0.0;
         for s in 0..SUB {
             let t = self.level_t + s as f32 * DT / SUB as f32;
             match self.h[i].step(&self.w, me, t, DT / SUB as f32, endless) {
@@ -393,15 +414,19 @@ impl Game {
                 Hit::None => {}
             }
         }
-        // Zwei Hubschrauber dürfen sich nicht berühren
-        if self.h.len() == 2 && self.h[1 - i].alive {
-            let (a, b) = (&self.h[0], &self.h[1]);
-            if (a.x - b.x).abs() < 9.6 && (a.y - b.y).abs() < 3.0 {
-                crash = true;
+        self.marks(i);
+        let h = &self.h[i];
+        if crash || h.health <= 0.0 {
+            let hot = h.dmg.fire > 0.0 || (h.dmg.shock > 13.0 && h.fuel > 0.04);
+            let boom = hot && !h.dmg.wet;
+            if h.dmg.dunk > 1.2 {
+                self.warn(i, W_DROWN, 0.0);
             }
+            self.crash(i, boom);
+            return;
         }
-        if crash || self.h[i].health <= 0.0 {
-            self.crash(i);
+        if self.burn(i) {
+            self.crash(i, true);
             return;
         }
         self.h[i].rope(&self.w, self.level_t, DT, rate);
@@ -428,10 +453,11 @@ impl Game {
             }
         }
         // Tanken und ausbessern
-        let h = &mut self.h[i];
-        if h.landed() && pad & P_FUEL != 0 {
-            h.health = (h.health + DT / 8.0).min(1.0);
+        self.care(i, pad);
+        if !self.h[i].alive {
+            return;
         }
+        let h = &mut self.h[i];
         if h.landed() && pad & P_FUEL != 0 && h.fuel < 1.0 {
             h.fuel = (h.fuel + DT / 5.0).min(1.0);
             if !self.refuel[i] {
@@ -912,7 +938,7 @@ impl Game {
             for (j, h) in self.h.iter().enumerate() {
                 if h.alive && len(h.x - s.x, (h.y - s.y) * 1.3) < 1.8 {
                     s.t = 99.0;
-                    hits.push(j);
+                    hits.push((j, s.x - h.x, s.y - h.y));
                 }
             }
             if self.w.clearance(s.x, s.y) < 0.0 {
@@ -920,8 +946,8 @@ impl Game {
             }
         }
         self.shots.retain(|s| s.t < 3.2);
-        for j in hits {
-            self.h[j].health -= 0.15;
+        for (j, dx, dy) in hits {
+            self.h[j].flak(dx, dy);
             self.h[j].om += self.rng.range(-0.7, 0.7);
             let (x, y) = (self.h[j].x, self.h[j].y);
             self.emit(E_HIT, x, y, self.h[j].health);
@@ -950,7 +976,7 @@ impl Game {
         }
         if self.phase == PH_FLY && back < self.chaser {
             let i = self.h.iter().position(|h| h.alive && h.x < self.chaser).unwrap_or(0);
-            self.crash(i);
+            self.crash(i, true);
         }
     }
 
@@ -987,6 +1013,158 @@ impl Game {
             }
         }
         self.obj = o;
+    }
+}
+
+impl Game {
+    /// Stärkste Berührungen des Schritts melden, höchstens alle paar Zehntel, damit es nicht rattert
+    fn marks(&mut self, i: usize) {
+        let d = &mut self.h[i].dmg;
+        let got = [d.scrape.take(), d.bump.take(), d.strike.take()];
+        for (k, m) in got.into_iter().enumerate() {
+            let cool = &mut self.h[i].dmg.cool[k];
+            *cool -= DT;
+            let Some(m) = m else { continue };
+            if *cool <= 0.0 || (k == 2 && m.v >= 2.0) {
+                *cool = [0.09, 0.2, 0.1][k];
+                self.emit([E_SCRAPE, E_BUMP, E_BLADE][k], m.x, m.y, m.v);
+            }
+        }
+    }
+    /// Meldung zu Hubschrauber i: Lage plus Punkte * 100 (Strafe) oder * 100000 (Prämie)
+    fn warn(&mut self, i: usize, code: f32, pts: f32) {
+        let (x, y) = (self.h[i].x, self.h[i].y);
+        let v = if pts < 0.0 { -pts * 100.0 } else { pts * 100_000.0 };
+        if pts != 0.0 && self.phase == PH_FLY {
+            self.points(pts);
+        }
+        self.emit(E_PART, x, y, code + v);
+    }
+    /// Feuer zählt herunter; gelandet löscht die Besatzung es in ein paar Sekunden. true = ausgebrannt.
+    fn burn(&mut self, i: usize) -> bool {
+        let h = &mut self.h[i];
+        if h.dmg.fire <= 0.0 {
+            return false;
+        }
+        if h.touching() && len(h.vx, h.vy) < 0.8 {
+            h.dmg.douse += DT;
+            if h.dmg.douse > 2.2 {
+                h.dmg.fire = 0.0;
+                h.dmg.douse = 0.0;
+                // genug für den Heimflug, wenn man vorsichtig ist
+                h.dmg.engine = h.dmg.engine.max(0.4);
+                self.warn(i, W_FIRE_OUT, 0.0);
+            }
+            return false;
+        }
+        h.dmg.douse = 0.0;
+        h.dmg.engine = (h.dmg.engine - DT * 0.25 / FIRE_T).max(0.0);
+        h.dmg.fire -= DT;
+        h.dmg.fire <= 0.0
+    }
+    /// Zustand der Bauteile melden, ausbessern, heimbringen, stranden
+    fn care(&mut self, i: usize, pad: u8) {
+        let tunnel = self.mission == M_TUNNEL;
+        for p in 0..6 {
+            let h = &mut self.h[i];
+            let v = h.dmg.part(p, h.health);
+            let now = if v < 0.3 { 2 } else if v < if p == CELL { 0.6 } else { 0.85 } { 1 } else { 0 };
+            if now > h.dmg.level[p] {
+                h.dmg.level[p] = now;
+                if p == ENGINE && now == 2 {
+                    // meldet schon das Feuer
+                    continue;
+                }
+                let code = if p == ROTOR && h.dmg.gone { W_ROTOR_OFF } else { p as f32 * 2.0 + now as f32 - 1.0 };
+                let pts = match p {
+                    _ if tunnel => 0.0,
+                    SKID_F | SKID_R => -5.0,
+                    _ => -10.0,
+                } * now as f32;
+                self.warn(i, code, pts);
+            } else if v > 0.95 {
+                h.dmg.level[p] = 0;
+            }
+        }
+        let h = &mut self.h[i];
+        let hot = h.dmg.fire > 0.0;
+        if hot != h.dmg.told {
+            h.dmg.told = hot;
+            if hot {
+                self.warn(i, W_FIRE, if tunnel { 0.0 } else { -20.0 });
+            }
+        }
+        let h = &self.h[i];
+        let rest = h.touching() && len(h.vx, h.vy) < 0.7 && h.om.abs() < 0.3;
+        let hurt = 1.0 - h.dmg.worst(h.health);
+        // Nur was er schon in der Luft hatte, zählt als heimgebracht, nicht der Schaden vom Aufsetzen
+        if h.air_t > 1.0 {
+            self.h[i].dmg.carried = hurt;
+        }
+        let (h, was) = (&self.h[i], self.h[i].dmg.carried);
+        if rest && h.landed() && pad & P_BASE != 0 && was > 0.3 && !h.dmg.homed && self.level_t > 12.0 {
+            self.h[i].dmg.homed = true;
+            self.warn(i, W_HOME, (20.0 + 6.0 * (was * 10.0).round()).min(80.0));
+        }
+        let h = &mut self.h[i];
+        h.dmg.repairing &= rest;
+        if rest && pad & P_FUEL != 0 && h.th.abs() < 1.0 {
+            h.dmg.strand = 0.0;
+            if hurt > 0.0 && h.repair(DT) {
+                self.warn(i, W_REPAIRED, 0.0);
+            }
+        } else if rest && self.phase == PH_FLY && !h.flyable(&self.w, tunnel) {
+            if h.dmg.strand == 0.0 {
+                self.warn(i, W_STRAND, 0.0);
+            }
+            self.h[i].dmg.strand += DT;
+            if self.h[i].dmg.strand > 3.5 {
+                self.crash(i, false);
+            }
+        } else {
+            h.dmg.strand = 0.0;
+        }
+    }
+    /// Zwei Hubschrauber berühren sich: beide federn auseinander, beide tragen Schaden davon
+    fn brush(&mut self) {
+        if self.h.len() < 2 || !self.h[0].alive || !self.h[1].alive {
+            return;
+        }
+        let (a, b) = self.h.split_at_mut(1);
+        let (a, b) = (&mut a[0], &mut b[0]);
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let (px, py) = (a.blade_r().min(5.2) + b.blade_r().min(5.2) - 0.8 - dx.abs(), 3.0 - dy.abs());
+        if px <= 0.0 || py <= 0.0 {
+            return;
+        }
+        // Auf dem Weg des geringsten Überlapps trennen
+        let (nx, ny) = if px < py * 2.5 { (if dx < 0.0 { -1.0 } else { 1.0 }, 0.0) } else { (0.0, if dy < 0.0 { -1.0 } else { 1.0 }) };
+        let hit = -((b.vx - a.vx) * nx + (b.vy - a.vy) * ny);
+        let shove = 0.5 * (hit.max(0.0) * 1.35 + if nx != 0.0 { px } else { py } * 1.5);
+        for (h, s) in [(&mut *a, -1.0), (&mut *b, 1.0)] {
+            h.vx += nx * s * shove;
+            h.vy += ny * s * shove;
+            h.om += nx * s * 0.05 * shove;
+        }
+        let (mx, my) = ((a.x + b.x) / 2.0, (a.y + b.y) / 2.0 + ROTOR_Y);
+        let v = hit.max(0.0);
+        for h in [&mut *a, &mut *b] {
+            if v > 11.0 {
+                h.break_rotor(0.0, 0.0);
+            } else if !h.dmg.gone && h.n > 0.15 {
+                h.dmg.blade = (h.dmg.blade - 0.3 * DT - 0.012 * v.powf(1.5)).max(0.0);
+                if h.dmg.blade < 0.1 {
+                    h.break_rotor(0.0, 0.0);
+                }
+            }
+            h.dmg.hull_t = 0.0;
+            h.health -= (v / 14.0).powi(2);
+            h.dmg.shock = h.dmg.shock.max(v);
+        }
+        if a.dmg.cool[2] <= 0.0 {
+            a.dmg.cool[2] = 0.1;
+            self.emit(E_BLADE, mx, my, clamp(0.25 + v / 9.0, 0.0, 1.0));
+        }
     }
 }
 

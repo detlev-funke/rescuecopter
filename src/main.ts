@@ -8,6 +8,7 @@ import { briefing, caseFile, clock, debrief } from './briefing';
 import { Radio } from './radio';
 import { camp, CREW, nextUp, SHAFT, STORY, type Camp } from './story';
 import { Reporter } from './report';
+import { DamageHud, damageTip, partToast, worst } from './damage-hud';
 import { Updater } from './update';
 import { drawQR, Link, Lockstep, openCamera, scan, type StartMsg } from './net';
 
@@ -24,7 +25,7 @@ const MISSIONS = [
   { id: Mission.Search, name: 'Nachtsuche', text: 'Vermisste im dunklen Tal, und ein Sturm zieht auf. Folge den Spuren, leuchte die Leute an und hol sie heim.' },
 ];
 const MODES = [
-  { id: Mode.Duo, name: 'Zwei Hubschrauber', text: 'Jeder fliegt selbst, gerettet wird gemeinsam. Nicht berühren!' },
+  { id: Mode.Duo, name: 'Zwei Hubschrauber', text: 'Jeder fliegt selbst, gerettet wird gemeinsam. Haltet Abstand!' },
   { id: Mode.Runner, name: 'Pilot und Sanitäter', text: 'Einer fliegt, der andere seilt sich ab, rennt und springt zu den Verletzten.' },
   { id: Mode.Winch, name: 'Pilot und Winde', text: 'Einer fliegt, der andere steuert das lange Seil.' },
 ];
@@ -45,7 +46,7 @@ const save = () => { try { localStorage.setItem('rescuecopter', JSON.stringify(s
 
 // ---------- Spielzustand ----------
 let sim: Sim, view: View, radio: Radio, reporter: Reporter, updater: Updater | null = null;
-const sound = new Sound();
+const sound = new Sound(), damage = new DamageHud($('hud'));
 let playing = false, paused = false, mission: number = Mission.School, stage = 1, mode: number = Mode.Solo, coopMode: number = Mode.Duo;
 let pads: Controls[] = [];
 let link: Link | null = null, lock: Lockstep | null = null, me = 0;
@@ -177,6 +178,7 @@ function event(k: number, v: number, x: number) {
       toast(`${CLUES[v as Q] ?? ''}${way}`, v < Q.Deer ? 'good' : ''); break;
     }
     case Ev.Storm: toast('Geiseln frei! Hol sie ab', 'good'); break;
+    case Ev.Part: toast(...partToast(v)); break;
     case Ev.Clear: toast(`Stufe geschafft +${v}`, 'good'); break;
     case Ev.Window: due = v; toast(v === Due.Home ? 'Alle an Bord, ab nach Hause!' : v === Due.Rock ? (mission === Mission.City ? 'Ein Gerüst gibt nach!' : 'Ein Fels gibt nach!') : 'Notfall: der Pfeil zeigt hin'); break;
     case Ev.InTime: if (due !== Due.Home) onTime++; toast(`${due === Due.Home ? 'Schnell zurück' : 'Rechtzeitig'} +${v}`, 'good'); break;
@@ -241,6 +243,7 @@ function tip(): string {
   if (paused || isOver) return '';
   const g = (f: number) => sim.heli(0, f), v = sim.view;
   if (sim.cur[H.phase] !== Phase.Fly) return '';
+  const hurt = damageTip(sim, view.focus === 'heli1' ? 1 : 0); if (hurt) return hurt;
   const touch = matchMedia('(pointer: coarse)').matches;
   if (g(C.n) < 0.85 && g(C.contacts) > 0) return g(C.engine) ? 'Die Turbine läuft hoch …' : touch ? 'Schieb den Schubhebel links ein Stück hoch' : 'Halt W oder ↑, um Schub zu geben';
   if (mission === Mission.Search) {
@@ -285,6 +288,7 @@ function hud() {
   const fly = c[H.phase] === Phase.Fly && g(C.alive) > 0, air = g(C.contacts) === 0;
   const lowN = air && g(C.n) < 0.88, lowF = g(C.fuel) < 0.2 && mission !== Mission.Tunnel;
   dial('dRotor', g(C.n), lowN); dial('dFuel', g(C.fuel), lowF); dial('dHull', g(C.health), g(C.health) < 0.45);
+  damage.draw(sim, view.focus === 'both' ? [0, 1] : [i]);
   put('alt', mission === Mission.Everest ? `${fmt(5200 + g(C.y) * 11)} m` : `${fmt(Math.max(0, g(C.agl)))} m`);
   if (mission === Mission.Search) { const s = Math.ceil(c[H.clock]); put('storm', `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`); $('stormBox').classList.toggle('bad', s < 45); dial('dHeat', c[H.heat], false); }
   put('air', `${Math.round(g(C.rho) * 100)} %`);
@@ -301,7 +305,7 @@ function sounds(i: number, fly: boolean, lowN: boolean, lowF: boolean, w: number
   sound.engine(g(C.alive) ? g(C.n) : 0, g(C.alive) ? g(C.n1) : 0, g(C.thrust), speed, w, fire, vol);
   sound.weather(view.weather.raining, w, isOver ? 0.4 : 1);
   const tight = c[H.dueWho] > -1 ? 1 - c[H.dueLeft] / c[H.dueMax] : 0;
-  sound.mood(Math.min(1, Math.max(fire, tight, 1 - g(C.health), view.weather.storm * 0.4, c[H.shots] ? 0.7 : 0)), vol);
+  sound.mood(Math.min(1, Math.max(fire, tight, 1 - worst(sim, i), view.weather.storm * 0.4, c[H.shots] ? 0.7 : 0)), vol);
 }
 /** Laufende Frist: schrumpfender Ring unter dem Punktestand, mit Richtung und Entfernung */
 function deadline(i: number) {

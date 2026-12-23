@@ -15,7 +15,8 @@ const curve = (v: number) => (v / 80) ** 2;
 
 /** Klänge der Spielereignisse: eine Zeile je Ereignis. v ist der Wert aus der Simulation, gap der Mindestabstand in Sekunden. */
 const FX: Record<number, { gap?: number; play: (s: Sound, v: number) => void }> = {
-  [Ev.Crash]: { play: (s) => { s.burst(1500, 60, 1.7, 0.8); s.burst(180, 40, 2.2, 1.2); } },
+  // Wert 0: Wrack ohne Explosion
+  [Ev.Crash]: { play: (s, v) => { if (v) { s.burst(1500, 60, 1.7, 0.8); s.burst(180, 40, 2.2, 1.2); } else { s.burst(480, 60, 0.6, 0.7); s.tones([98], 0, 0.5, 0.25, 'sine'); } } },
   [Ev.Boom]: { play: (s) => { s.burst(1500, 50, 1.5, 0.8); s.burst(150, 35, 2, 1); } },
   [Ev.Grab]: { play: (s) => s.tones([392, 523], 0.07, 0.18, 0.16) },
   [Ev.Aboard]: { play: (s) => s.tones([523, 659], 0.08, 0.2, 0.16) },
@@ -35,10 +36,21 @@ const FX: Record<number, { gap?: number; play: (s: Sound, v: number) => void }> 
   [Ev.Drop]: { play: (s) => s.tones([330, 440], 0.06, 0.12, 0.12) },
   [Ev.Storm]: { play: (s) => s.tones([440, 440, 660], 0.13, 0.22, 0.14) },
   // Schäden: 21 Stoß, 22 Schrammen, 23 Blattberührung, 24 Warnung
-  21: { gap: 0.12, play: (s) => { s.burst(520, 80, 0.22, 0.5); s.tones([118], 0, 0.2, 0.22, 'sine'); } },
-  22: { gap: 0.2, play: (s) => s.burst(760, 420, 0.24, 0.3, 'bandpass') },
-  23: { gap: 0.15, play: (s) => { s.burst(1300, 240, 0.14, 0.5); s.tones([196, 185], 0.05, 0.22, 0.16); } },
-  24: { gap: 6, play: (s) => s.tones([494, 392], 0.18, 0.26, 0.12, 'triangle', 'radio') },
+  // Schleifen: Wert 0..1, alle Zehntelsekunde
+  [Ev.Scrape]: { play: (s, v) => s.burst(760, 420, 0.14, 0.1 + 0.2 * Math.min(1, v), 'bandpass') },
+  // Stoß: Wert in m/s
+  [Ev.Bump]: { gap: 0.12, play: (s, v) => { const k = Math.min(1, 0.25 + v * 0.07); s.burst(520, 80, 0.22, 0.6 * k); s.tones([118], 0, 0.2, 0.26 * k, 'sine'); } },
+  // Blattberührung: Wert 0..1, 2 = Rotor reißt ab
+  [Ev.Blade]: { play: (s, v) => { if (v > 1.5) { s.burst(1300, 120, 0.7, 0.9); s.tones([147, 98], 0.06, 0.4, 0.3); } else { s.burst(1200, 240, 0.09, 0.2 + 0.3 * v); s.tones([196], 0, 0.1, 0.1 * v); } } },
+  // Bauteil: v % 100 = Lage aus damage.rs
+  [Ev.Part]: {
+    gap: 0.25, play: (s, v) => {
+      const k = v % 100;
+      if (k === 13 || k === 16 || k === 17) s.tones([523, 659, 784], 0.09, 0.28, 0.13);
+      else if (k === 12 || k === 14 || (k < 12 && k % 2)) s.tones([494, 392, 494, 392], 0.17, 0.24, 0.14, 'triangle', 'radio');
+      else s.tones([392, 330], 0.14, 0.2, 0.1, 'triangle', 'radio');
+    },
+  },
   // Nachtsuche: falsche Fährten (ab 10) klingen dumpfer; der Peilton bleibt tief und leise, weil er sich oft wiederholt
   [Ev.Found]: { play: (s) => s.tones([440, 587, 740], 0.1, 0.4, 0.16) },
   [Ev.Clue]: { gap: 0.5, play: (s, v) => s.tones(v < 10 ? [330, 415] : [262, 220], 0.12, 0.3, v < 10 ? 0.12 : 0.08) },

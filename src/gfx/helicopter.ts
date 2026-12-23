@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { plain } from './materials';
+import { sideUV, wear, weather } from './damage';
 
 export interface Livery { base: string; stripe: string; low: string; text: string; ink: string; word: string }
 export const LIVERIES: Livery[] = [
@@ -127,30 +128,63 @@ export function glow(color: number, size: number) {
   return s;
 }
 
-/** Aufstandspunkte der Kufen, wie in sim/src/heli.rs */
-export const SKID_X = 1.55, SKID_Y = -1.75;
+/** Aufstandspunkte der Kufen und tiefstes Einknicken, wie in sim/src/heli.rs und damage.rs */
+export const SKID_X = 1.55, SKID_Y = -1.75, LEG = 0.42;
+/** Hier bricht der Heckausleger */
+const BREAK_X = -3.5, BREAK_Y = 0.53;
+/** Bauteile: 1 heil .. 0 zerstört, dazu der Zustand als Ganzes */
+export interface Parts { front: number; rear: number; rotor: number; tail: number; engine: number; cell: number; gone: boolean; lost: boolean; exploded: boolean; half: boolean; lies: boolean }
+export const INTACT: Parts = { front: 1, rear: 1, rotor: 1, tail: 1, engine: 1, cell: 1, gone: false, lost: false, exploded: false, half: false, lies: false };
+
+/** Ein Netz bei x teilen, ohne dass an der Naht eine Kante entsteht: beide Hälften behalten dieselben Normalen */
+function cut(g: THREE.BufferGeometry, x: number) {
+  const p = g.attributes.position, ix = g.index!.array, a: number[] = [], b: number[] = [];
+  for (let i = 0; i < ix.length; i += 3) { const m = (p.getX(ix[i]) + p.getX(ix[i + 1]) + p.getX(ix[i + 2])) / 3; (m > x ? a : b).push(ix[i], ix[i + 1], ix[i + 2]); }
+  return [a, b].map((k) => { const q = new THREE.BufferGeometry(); for (const n of ['position', 'normal', 'uv']) q.setAttribute(n, g.attributes[n]); q.setIndex(k); return q; });
+}
 
 export class Helicopter {
   readonly root = new THREE.Group();
+  get body(): THREE.Object3D { return this.yawG; }
+  /** Heckteil wieder ansetzen */
+  attachTail() { this.yawG.add(this.tail); this.tail.position.set(BREAK_X, BREAK_Y, 0); this.tail.rotation.set(0, 0, 0); }
   private yawG = new THREE.Group();
   private rotor = new THREE.Group();
   private fan: THREE.Mesh;
   private disc: THREE.Mesh;
-  private blades: THREE.Mesh;
+  /** Rotorblätter heil, angeschlagen, gestutzt, Stummel */
+  private blades: THREE.Mesh[] = [];
   private beacon = glow(0xff3020, 2.2);
   private strobe = glow(0xffffff, 2.6);
   private angle = 0;
-  private skids: THREE.Mesh;
+  private lamps: THREE.Sprite[] = [];
+  /** Kufengestell heil, verbogen, gebrochen */
+  private skids: THREE.Mesh[] = [];
+  private legs = new THREE.Group();
+  /** Heckteil ab der Bruchstelle, kippt ab oder fällt weg */
+  readonly tail = new THREE.Group();
+  private stump: THREE.Object3D;
+  private panel: THREE.Mesh; private hole: THREE.Mesh;
+  private wearBody = wear(); private wearTail = wear();
+  private droop = 0; private roll = 0; private sway = 0;
 
   constructor(l: Livery, night: boolean) {
     const { map, orm } = paint(l);
-    const skin = new THREE.MeshStandardMaterial({ map, roughnessMap: orm, metalnessMap: orm, roughness: 1, metalness: 1, envMapIntensity: 1.7 });
+    const skinOf = (w = this.wearBody) => weather(new THREE.MeshStandardMaterial({ map, roughnessMap: orm, metalnessMap: orm, roughness: 1, metalness: 1, envMapIntensity: 1.7 }), w);
     const dark = plain(0x1b1d20, 0.55, 0.4), metal = plain(0x9aa0a6, 0.35, 0.85);
     const add = (g: THREE.BufferGeometry, m: THREE.Material, p: THREE.Object3D = this.yawG) => {
       const o = new THREE.Mesh(g, m); o.castShadow = true; o.receiveShadow = true; p.add(o); return o;
     };
-    add(loft(BODY), skin);
-    add(loft(COWL, 20), new THREE.MeshStandardMaterial({ color: l.base, roughness: 0.38, envMapIntensity: 1.5 }));
+    const [hull, boom] = cut(loft(BODY), BREAK_X);
+    this.tail.position.set(BREAK_X, BREAK_Y, 0);
+    const hung = new THREE.Group(); hung.position.set(-BREAK_X, -BREAK_Y, 0); this.tail.add(hung); this.yawG.add(this.tail);
+    add(hull, skinOf());
+    add(boom, skinOf(this.wearTail), hung);
+    add(loft(COWL, 20), weather(new THREE.MeshStandardMaterial({ color: l.base, roughness: 0.38, envMapIntensity: 1.5 }), this.wearBody));
+    // Bruchstelle: gezackter Spantring, steckt im heilen Ausleger
+    const torn = new THREE.CylinderGeometry(0.19, 0.2, 0.34, 14, 2, true).rotateZ(Math.PI / 2), tp = torn.attributes.position;
+    for (let i = 0; i < tp.count; i++) if (tp.getX(i) < -0.1) tp.setX(i, tp.getX(i) + Math.sin(i * 2.7) * 0.14);
+    this.stump = add(torn.translate(BREAK_X + 0.1, BREAK_Y, 0), plain(0x15120f, 0.9, 0.2, { side: THREE.DoubleSide }));
 
     // Leitwerk mit gekapseltem Heckrotor
     const fin = new THREE.Shape();
@@ -159,23 +193,29 @@ export class Helicopter {
     const hole = new THREE.Path(); hole.absarc(-4.9, 0.66, 0.46, 0, Math.PI * 2, true); fin.holes.push(hole);
     const finG = new THREE.ExtrudeGeometry(fin, { depth: 0.16, bevelEnabled: true, bevelSize: 0.04, bevelThickness: 0.05, bevelSegments: 2, curveSegments: 24 });
     at(finG, 0, 0, -0.08);
-    add(finG, new THREE.MeshStandardMaterial({ color: l.stripe, roughness: 0.42 }));
+    add(sideUV(finG), weather(new THREE.MeshStandardMaterial({ color: l.stripe, roughness: 0.42 }), this.wearTail), hung);
     const fb: THREE.BufferGeometry[] = [];
     for (let i = 0; i < 9; i++) fb.push(new THREE.BoxGeometry(0.07, 0.44, 0.03).translate(0, 0.22, 0).rotateY(0.5).rotateZ((i / 9) * Math.PI * 2));
     fb.push(new THREE.CylinderGeometry(0.1, 0.1, 0.16, 12).rotateX(Math.PI / 2));
-    this.fan = add(mergeGeometries(fb.map((g) => g.toNonIndexed()))!, dark);
+    this.fan = add(mergeGeometries(fb.map((g) => g.toNonIndexed()))!, dark, hung);
     this.fan.position.set(-4.9, 0.66, 0);
     add(mergeGeometries([
       new THREE.BoxGeometry(0.5, 0.05, 2.1).translate(-3.75, 0.62, 0),
       new THREE.BoxGeometry(0.46, 0.34, 0.04).translate(-3.82, 0.66, 1.05),
       new THREE.BoxGeometry(0.46, 0.34, 0.04).translate(-3.82, 0.66, -1.05),
-    ])!, new THREE.MeshStandardMaterial({ color: l.base, roughness: 0.42 }));
+    ])!, new THREE.MeshStandardMaterial({ color: l.base, roughness: 0.42 }), hung);
 
     // Kufen
-    const skids: THREE.BufferGeometry[] = [];
-    for (const z of [1.12, -1.12]) skids.push(tube([[2.0, -1.42, z], [1.72, -1.66, z], [1.2, -1.69, z], [0, -1.69, z], [-1.7, -1.69, z]], 0.06));
-    for (const x of [0.85, -0.85]) skids.push(tube([[x, -1.69, 1.12], [x, -1.3, 0.92], [x, -0.92, 0.4], [x, -0.92, -0.4], [x, -1.3, -0.92], [x, -1.69, -1.12]], 0.05));
-    this.skids = add(mergeGeometries(skids)!, dark);
+    const bow = (z: number, kink: number) => tube([[2.0 - kink * 0.25, -1.42 + kink * 0.5, z], [1.72, -1.66 + kink * 0.3, z * (1 + kink * 0.12)], [1.2, -1.69 + kink * 0.05, z * (1 + kink * 0.2)], [0, -1.69 - kink * 0.02, z], [-1.7, -1.69 + kink * 0.22, z * (1 + kink * 0.25)]], 0.06);
+    const brace = (x: number, k: number) => tube([[x, -1.69, 1.12 * (1 + k * 0.2)], [x + k * 0.12, -1.3 + k * 0.14, 0.92 + k * 0.3], [x, -0.92, 0.4], [x, -0.92, -0.4], [x - k * 0.1, -1.3 + k * 0.1, -0.92 - k * 0.25], [x, -1.69, -1.12 * (1 + k * 0.15)]], 0.05);
+    const gear = [
+      [bow(1.12, 0), bow(-1.12, 0), brace(0.85, 0), brace(-0.85, 0)],
+      [bow(1.12, 1), bow(-1.12, 0.5), brace(0.85, 1), brace(-0.85, 0.7)],
+      // gebrochen: Auf der einen Seite fehlt die Kufe, die Streben ragen als Stummel heraus
+      [bow(-1.12, 1), tube([[1.72, -1.5, 1.35], [1.2, -1.62, 1.4], [0.75, -1.6, 1.34]], 0.06), brace(0.85, 1), tube([[-0.85, -1.36, 1.0], [-0.85, -1.2, 0.86], [-0.85, -0.92, 0.4], [-0.85, -0.92, -0.4], [-0.85, -1.3, -1.1], [-0.85, -1.66, -1.3]], 0.05)],
+    ];
+    for (const g of gear) this.skids.push(add(mergeGeometries(g)!, dark, this.legs));
+    this.yawG.add(this.legs);
 
     // Mast, Rotorkopf, Auspuff, Winde (der Scheinwerfer steht in searchlight.ts)
     add(mergeGeometries([
@@ -189,20 +229,26 @@ export class Helicopter {
       at(new THREE.BoxGeometry(0.5, 0.12, 0.5), 0, -0.88, 0),
     ])!, dark);
 
-    // Hauptrotor
-    const bl: THREE.BufferGeometry[] = [];
-    for (let i = 0; i < 4; i++) {
-      const b = new THREE.BoxGeometry(4.95, 0.045, 0.3, 8, 1, 1), p = b.attributes.position;
-      for (let k = 0; k < p.count; k++) { const r = (p.getX(k) + 2.475) / 4.95; p.setY(k, p.getY(k) + r * r * 0.16); }
-      b.translate(2.72, 0, 0).rotateY((i / 4) * Math.PI * 2);
-      bl.push(b, new THREE.BoxGeometry(0.6, 0.1, 0.14).translate(0.3, 0, 0).rotateY((i / 4) * Math.PI * 2));
+    // Hauptrotor, dazu dieselben Blätter in drei Stufen gestutzt und ausgefranst
+    const blade = new THREE.MeshStandardMaterial({ color: 0x24272a, roughness: 0.6, transparent: true });
+    for (const cutTo of [[1, 1, 1, 1], [0.93, 1, 0.97, 1], [0.7, 0.96, 0.84, 1], [0.5, 0.78, 0.38, 0.66]]) {
+      const bl: THREE.BufferGeometry[] = [];
+      for (let i = 0; i < 4; i++) {
+        const b = new THREE.BoxGeometry(4.95, 0.045, 0.3, 8, 1, 1), p = b.attributes.position, f = cutTo[i];
+        for (let k = 0; k < p.count; k++) {
+          const r = (p.getX(k) + 2.475) / 4.95, end = r > 0.99 && f < 1 ? Math.sin(k * 5.1) * 0.22 : 0;
+          p.setX(k, r * 4.95 * f - 2.475 + end); p.setY(k, p.getY(k) + (r * f) ** 2 * 0.16 + end * 0.4);
+        }
+        b.translate(2.72, 0, 0).rotateY((i / 4) * Math.PI * 2);
+        bl.push(b, new THREE.BoxGeometry(0.6, 0.1, 0.14).translate(0.3, 0, 0).rotateY((i / 4) * Math.PI * 2));
+      }
+      this.blades.push(add(mergeGeometries(bl)!, blade, this.rotor));
     }
-    this.blades = add(mergeGeometries(bl)!, new THREE.MeshStandardMaterial({ color: 0x24272a, roughness: 0.6, transparent: true }), this.rotor);
     this.disc = new THREE.Mesh(new THREE.CircleGeometry(5.2, 64).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
-      transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { k: { value: 0 }, a: { value: 0 }, c: { value: new THREE.Color(night ? 0x3a4450 : 0x20262b) } },
+      transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { k: { value: 0 }, a: { value: 0 }, d: { value: 0 }, c: { value: new THREE.Color(night ? 0x3a4450 : 0x20262b) } },
       vertexShader: 'varying vec2 p; void main(){ p = position.xz / 5.2; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-      fragmentShader: `varying vec2 p; uniform float k, a; uniform vec3 c; void main(){ float r = length(p), t = atan(p.y, p.x) - a;
-        float s = pow(0.5 + 0.5 * cos(t * 4.0), 5.0); float e = smoothstep(0.93, 0.965, r) * smoothstep(1.0, 0.985, r);
+      fragmentShader: `varying vec2 p; uniform float k, a, d; uniform vec3 c; void main(){ float r = length(p), t = atan(p.y, p.x) - a;
+        float s = pow(0.5 + 0.5 * cos(t * 4.0), 5.0); s *= 1.0 - d * smoothstep(0.55, 0.75, r) * (0.5 + 0.5 * cos(t)); float e = (1.0 - d * 0.8) * smoothstep(0.93, 0.965, r) * smoothstep(1.0, 0.985, r);
         float al = k * (0.13 + 0.26 * s + 0.4 * e) * smoothstep(1.0, 0.985, r) * smoothstep(0.04, 0.14, r);
         gl_FragColor = vec4(mix(c, vec3(0.95, 0.8, 0.3), e * 0.75), al); #include <colorspace_fragment>
         }`.replace('; #include', ';\n#include'),
@@ -219,39 +265,68 @@ export class Helicopter {
       if (l.word) { const b = label(l.word, l.ink, 0.66, 0.26); b.position.set(-0.2, -0.24, s * 1.075); if (s < 0) b.rotation.y = Math.PI; this.yawG.add(b); }
     }
 
+    // Verkleidungsblech am Triebwerk, hängt nach einem schweren Treffer an einer Schraube
+    this.panel = add(new THREE.BoxGeometry(0.56, 0.36, 0.025).translate(-0.06, -0.18, 0), new THREE.MeshStandardMaterial({ color: l.base, roughness: 0.42 }));
+    this.panel.position.set(-0.62, 0.93, 0.66);
+    // Dahinter klafft das Triebwerk
+    this.hole = add(new THREE.BoxGeometry(0.56, 0.32, 0.06), dark); this.hole.position.set(-0.66, 1.1, 0.585); this.hole.rotation.x = -0.25;
+
     this.beacon.position.set(-1.0, 1.5, 0);
     this.strobe.position.set(-5.3, 2.1, 0);
     const red = glow(0xff2a1a, 0.8), green = glow(0x35ff6a, 0.8);
     red.position.set(0.3, -0.7, -1.15); green.position.set(0.3, -0.7, 1.15);
-    this.yawG.add(this.beacon, this.strobe, red, green);
+    this.yawG.add(this.beacon, red, green); hung.add(this.strobe); this.lamps = [red, green];
   }
 
-  private shown = true;
-  /**
-   * Nach dem Absturz ausblenden. Über Ebenen statt über visible: So bleibt jedes Licht am Hubschrauber für den Renderer vorhanden.
-   * Verschwände eines, müsste er im Bild der Explosion alle beleuchteten Materialien neu übersetzen, und das ruckt.
-   */
-  show(v: boolean) {
-    if (v === this.shown) return;
-    this.shown = v;
-    this.root.traverse((o) => { if (!(o as THREE.Light).isLight) o.layers.set(v ? 0 : 1); });
+  /** Zustand der Bauteile zeigen. Alles liegt fertig bereit und wird nur ein- und ausgeblendet. */
+  private wound(p: Parts, n: number, t: number, dt: number) {
+    const pick = (a: THREE.Mesh[], k: number) => a.forEach((m, i) => { m.visible = i === k; });
+    pick(this.blades, p.gone || p.exploded ? -1 : p.rotor > 0.93 ? 0 : p.rotor > 0.7 ? 1 : p.rotor > 0.4 ? 2 : 3);
+    const low = Math.min(p.front, p.rear); pick(this.skids, low > 0.85 ? 0 : low > 0.15 ? 1 : 2);
+    // Vom Ansatz hängt das Heck erst schief, dann wackelt es
+    const sag = p.tail > 0.85 ? 0 : 0.04 + (0.85 - p.tail) * 0.42;
+    this.droop += (sag - this.droop) * Math.min(1, dt * 6);
+    this.tail.rotation.z = this.droop + (p.tail < 0.3 ? Math.sin(t * 7.3) * 0.03 * n : 0);
+    this.panel.visible = this.hole.visible = p.engine < 0.6 || p.cell < 0.5;
+    this.sway += dt * (3 + n * 6);
+    this.panel.rotation.set(-0.7 + Math.sin(this.sway * 1.7) * 0.28 * n, 0, 0.4 + Math.sin(this.sway) * 0.2 * n);
+    const w = this.wearBody.value, k = Math.min(1, dt * 4);
+    w.x = Math.max(1 - p.cell, (1 - low) * 0.35, p.lost ? 0.75 : 0); w.y = Math.max(1 - p.engine, 0) * 0.9; w.z = p.exploded ? w.z + (1 - w.z) * k : 0;
+    const v = this.wearTail.value; v.x = Math.max((1 - p.tail) * 0.9, w.x * 0.6); v.y = w.y * 0.5; v.z = w.z;
+    // Ein verlorener Hubschrauber sackt auf die Seite; aufrecht gestrandet bleibt er stehen
+    const lean = p.lies ? (p.exploded ? 0.5 : 1.2) : 0;
+    this.roll = p.lost ? this.roll + (lean - this.roll) * Math.min(1, dt * 2.2) : 0;
+    this.yawG.rotation.x = this.roll; this.yawG.position.y = Math.sin(this.roll) * 0.12;
   }
+
   /** Kufengestell federt ein: Anhebung vorn und hinten (in Blickrichtung), damit es auf dem Boden aufliegt */
   settle(front: number, rear: number) {
-    this.skids.position.y = (front + rear) / 2;
-    this.skids.rotation.z = Math.atan2(front - rear, 2 * SKID_X);
+    this.legs.position.y = (front + rear) / 2;
+    this.legs.rotation.z = Math.atan2(front - rear, 2 * SKID_X);
   }
-  update(x: number, y: number, th: number, yaw: number, n: number, t: number, dt: number, health: number) {
+  /** Lichter aus, Rotorscheibe weg: So liegt ein Wrack da */
+  private dark() {
+    this.beacon.visible = this.strobe.visible = false;
+    for (const s of this.lamps) s.visible = false;
+    (this.disc.material as THREE.ShaderMaterial).uniforms.k.value = 0; (this.blades[0].material as THREE.MeshStandardMaterial).opacity = 1;
+  }
+  update(x: number, y: number, th: number, yaw: number, n: number, t: number, dt: number, health: number, p: Parts = INTACT) {
     this.root.position.set(x, y, 0);
     this.root.rotation.z = -th;
-    this.yawG.rotation.y = -(1 - yaw) * Math.PI * 0.5;
+    // Ohne Heckrotor dreht er sich weiter im Kreis, statt zurückzuschwenken
+    this.yawG.rotation.y = (p.half ? (1 - yaw) * 0.5 - 2 : -(1 - yaw) * 0.5) * Math.PI;
+    this.wound(p, n, t, dt);
+    if (p.lost) { this.dark(); return; }
     this.angle += n * 41 * dt;
     this.rotor.rotation.y = this.angle;
-    this.fan.rotation.z -= n * 70 * dt;
+    this.fan.rotation.z -= n * 70 * dt * (p.tail > 0.25 ? 0.3 + 0.7 * p.tail : 0.05);
     const blur = THREE.MathUtils.smoothstep(n, 0.25, 0.75);
-    (this.blades.material as THREE.MeshStandardMaterial).opacity = 1 - blur * 0.72;
+    (this.blades[0].material as THREE.MeshStandardMaterial).opacity = 1 - blur * 0.72;
     const u = (this.disc.material as THREE.ShaderMaterial).uniforms;
-    u.k.value = blur; u.a.value = this.angle * 0.13;
+    u.k.value = p.gone ? 0 : blur; u.a.value = this.angle * 0.13; u.d.value = Math.min(1, (1 - p.rotor) * 1.6);
+    this.disc.scale.setScalar(0.62 + 0.38 * p.rotor);
+    // Unwucht: Die Scheibe eiert
+    const off = (1 - p.rotor) * n; this.rotor.rotation.x = this.disc.rotation.x = Math.sin(t * 23) * 0.05 * off; this.disc.rotation.z = Math.cos(t * 23) * 0.04 * off;
     this.beacon.visible = t % 1.1 < 0.14;
     this.strobe.visible = (t + 0.4) % 1.4 < 0.05 || (t + 0.25) % 1.4 < 0.05;
     this.beacon.scale.setScalar(health < 0.5 ? 3.4 : 2.2);

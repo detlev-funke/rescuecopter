@@ -1,4 +1,5 @@
 //! Hubschrauber: Turbine, Rotor, Auftrieb, Lage, Kufen und Seil.
+use crate::damage::Damage;
 use crate::math::*;
 use crate::world::World;
 
@@ -6,10 +7,10 @@ pub const G: f32 = 9.81;
 pub const EMPTY: f32 = 1900.0;
 pub const FUEL_KG: f32 = 400.0;
 pub const PERSON: f32 = 110.0;
-const T_MAX: f32 = 42_000.0;
+pub const T_MAX: f32 = 42_000.0;
 const T_IDLE: f32 = 0.16;
-const T_HOVER: f32 = 22_600.0;
-const INERTIA: f32 = 11_000.0;
+pub const T_HOVER: f32 = 22_600.0;
+pub const INERTIA: f32 = 11_000.0;
 pub const ROTOR_R: f32 = 5.2;
 pub const ROTOR_Y: f32 = 1.75;
 pub const SKID_X: f32 = 1.55;
@@ -20,7 +21,7 @@ const HOOK_R: f32 = 0.25;
 pub const ROPE_LONG: f32 = 13.0;
 pub const ROPE_COOP: f32 = 22.0;
 
-/// Trefferpunkte im Rumpfsystem: x (in Blickrichtung), y, Radius.
+/// Messpunkte für knappes Vorbeifliegen im Rumpfsystem: x (in Blickrichtung), y, Radius. Berührungen: damage.rs
 const HULL: [(f32, f32, f32); 5] = [
     (0.7, -0.1, 1.2),
     (-4.2, 0.5, 0.4),
@@ -81,6 +82,7 @@ pub struct Heli {
     pub load: (f32, f32),
     pub hang: Option<usize>,
     pub swing: f32,
+    pub dmg: Damage,
     /// Platz unter dem Haken: wächst beim Einhängen auf Körpergröße.
     pub body: f32,
     /// Haken liegt auf.
@@ -129,6 +131,7 @@ impl Heli {
             load: (0.0, 0.0),
             hang: None,
             swing: 0.0,
+            dmg: Damage::default(),
             body: HOOK_R,
             rest: false,
             winch: 0.0,
@@ -145,7 +148,9 @@ impl Heli {
         self.p[NODES - 1]
     }
     pub fn landed(&self) -> bool {
-        self.contacts == 2 && len(self.vx, self.vy) < 0.6
+        // Mit verbogenen Kufen steht er auch auf einem Bein oder auf dem Bauch fest genug
+        let bent = self.dmg.skid[0].min(self.dmg.skid[1]) < 0.9 && self.touching() && self.th.abs() < 0.45;
+        (self.contacts == 2 || bent) && len(self.vx, self.vy) < 0.6
     }
     pub fn mass(&self) -> f32 {
         EMPTY + self.fuel * FUEL_KG + self.cabin.len() as f32 * PERSON
@@ -155,10 +160,10 @@ impl Heli {
         let rho = w.density(self.y);
         // Pitch folgt dem Hebel mit kleiner Verzögerung
         self.col = approach(self.col, clamp(inp.col, 0.0, 1.0), 2.2 * dt);
-        if inp.col > 0.04 && self.fuel > 0.0 {
+        if inp.col > 0.04 && self.fuel > 0.0 && !self.dmg.dead_engine() {
             self.engine = true;
         }
-        if self.fuel <= 0.0 {
+        if self.fuel <= 0.0 || self.dmg.dead_engine() {
             self.engine = false;
         }
 
@@ -168,16 +173,26 @@ impl Heli {
         self.n1 = clamp(self.n1, 0.0, 1.0);
         let tq = self.thrust / T_HOVER;
         let trans = 1.0 - 0.28 * smooth(6.0, 22.0, self.vx.abs());
-        let need = 0.25 * rho * self.n.powi(3) + 0.75 * tq.max(0.0).powf(1.5) / rho.sqrt() * trans;
-        let pmax = 1.75 * rho.sqrt() * smooth(0.25, 0.95, self.n1);
+        let lift = self.dmg.lift();
+        let need = 0.25 * rho * self.n.powi(3) + 0.75 * tq.max(0.0).powf(1.5) / rho.sqrt() * trans / lift.max(0.3);
+        let pmax = 1.75 * rho.sqrt() * smooth(0.25, 0.95, self.n1) * self.dmg.power();
         let want = clamp(need + (1.0 - self.n) * 9.0, 0.0, pmax);
         self.power += (want - self.power) * (dt / 0.3).min(1.0);
-        self.n += (self.power - need) * 0.36 * dt;
+        // Autorotation: Ohne volle Turbinenleistung treibt der Luftstrom von unten den Rotor an. Am Schwebepfeil
+        // stellen sich 8 m/s Sinken ein; der Schwung im Rotor reicht dann zum Abfangen kurz vor dem Boden.
+        let free = if self.contacts > 0 { 0.0 } else { self.dmg.windmill(self.engine, self.n1) };
+        let mut blow = 0.0;
+        if free > 0.0 {
+            let (s, c) = self.th.sin_cos();
+            let up = -((self.vx - w.wind_at(self.y, t)) * s + self.vy * c);
+            blow = free * up.max(0.0) / 8.0 * tq.max(0.0);
+        }
+        self.n += (self.power + blow - need) * (0.36 - 0.14 * free) * dt;
         if !self.engine {
             self.n -= self.n * 0.05 * dt;
         }
         // Beim Hochlaufen begrenzt der Anlasser das Tempo
-        self.n = clamp(self.n, 0.0, 1.05);
+        self.n = if self.dmg.gone { 0.0 } else { clamp(self.n, 0.0, 1.05) };
         if !endless_fuel && self.engine {
             self.fuel = (self.fuel - self.power.max(0.25) * dt / 280.0).max(0.0);
         }
@@ -189,15 +204,16 @@ impl Heli {
         let v_axial = ax * s + ay * c;
         self.agl = self.y + SKID_Y - w.surface(self.x, self.y);
         let ge = 1.0 + 0.16 * (1.0 - clamp(self.agl / 9.0, 0.0, 1.0)).powi(2);
-        let sink = smooth(6.5, 11.0, -v_axial) * (1.0 - smooth(4.0, 11.0, ax.abs()));
+        let sink = smooth(6.5, 11.0, -v_axial) * (1.0 - smooth(4.0, 11.0, ax.abs())) * (1.0 - free);
         let in_ring = sink * smooth(0.2, 0.45, self.col);
         self.vrs += (in_ring - self.vrs) * 3.0 * dt;
         let trans_lift = 1.0 + 0.1 * smooth(5.0, 16.0, ax.abs());
         let base = T_MAX * self.n * self.n * rho * ge * trans_lift * clamp(1.0 - 0.028 * v_axial, 0.3, 1.3)
-            * (1.0 - 0.22 * self.vrs);
+            * (1.0 - 0.22 * self.vrs)
+            * lift;
         self.thrust = base * (T_IDLE + (1.0 - T_IDLE) * self.col);
         let m = self.mass();
-        let full = T_MAX * rho * ge * trans_lift;
+        let full = T_MAX * rho * ge * trans_lift * lift.max(0.1);
         self.hover = clamp(((m * G - self.load.1) / full / c.max(0.5) - T_IDLE) / (1.0 - T_IDLE), 0.0, 1.0);
 
         let spd = len(ax, ay);
@@ -207,32 +223,31 @@ impl Heli {
 
         // Lage: der Knüppel gibt den Neigungswinkel vor
         let auth = smooth(0.35, 0.9, self.n);
-        let want = clamp(inp.cyc, -1.0, 1.0) * 0.46;
+        let mut want = clamp(inp.cyc, -1.0, 1.0) * 0.46;
         let air = if self.contacts > 0 { 0.35 } else { 1.0 };
+        if self.contacts > 0 {
+            want += self.lean() / air;
+        }
+        if self.dmg.spin {
+            want += 0.07 * self.yaw;
+        }
         let mut tq_b = ((want * air - self.th) * 15.0 * auth - self.om * (6.4 * auth + 0.6)) * INERTIA;
         tq_b += self.vrs * (t * 17.0).sin() * 1.6 * INERTIA;
+        // Ungleiche Blätter rütteln
+        tq_b += (1.0 - self.dmg.blade) * self.n * (t * 13.0).sin() * 1.3 * INERTIA;
 
-        // Blickrichtung
-        if inp.cyc * self.dir < -0.15 {
-            self.against += dt;
-        } else {
-            self.against = 0.0;
-        }
-        if self.contacts == 0 && (self.vx * self.dir < -5.0 || (self.against > 0.55 && self.vx * self.dir < 1.5)) {
-            self.dir = -self.dir;
-            self.against = 0.0;
-        }
-        self.yaw = approach(self.yaw, self.dir, 2.6 * dt);
+        self.turn(inp.cyc, dt);
 
         // Kufen
         let mut hit = Hit::None;
         self.contacts = 0;
         for side in [-SKID_X, SKID_X] {
-            let (px, py) = self.to_world(side, SKID_Y);
+            let (px, py) = self.to_world(side, self.leg_y(side));
             let (rx, ry) = (px - self.x, py - self.y);
-            let (vx, vy) = (self.vx + self.om * ry, self.vy - self.om * rx);
+            let (mut vx, mut vy) = (self.vx + self.om * ry, self.vy - self.om * rx);
             let mut top = f32::MIN;
             let mut nrm = (0.0, 1.0);
+            let mut on = None;
             let g = w.ground(px);
             if py < g {
                 top = g;
@@ -242,26 +257,35 @@ impl Heli {
             }
             for b in &w.solids {
                 let (x0, _, x1, y1) = b.b();
-                if px > x0 && px < x1 && py < y1 && py > y1 - 1.1 && y1 > top {
+                // Nur von oben: Wer seitlich in die Wand rutscht, würde sonst schlagartig aufs Dach geschoben
+                let above = py > y1 - 0.5 && self.leg_on(side) || py - vy * dt > y1 - 0.12;
+                if px > x0 && px < x1 && py < y1 && above && y1 > top {
                     top = y1;
                     nrm = (0.0, 1.0);
+                    on = Some(b);
                 }
             }
+            if let Some(b) = on {
+                let v = crate::damage::drift(b, t);
+                vx -= v.0;
+                vy -= v.1;
+            }
             if top == f32::MIN {
+                self.leg_free(side, dt);
                 continue;
             }
             self.contacts += 1;
             let vn = vx * nrm.0 + vy * nrm.1;
             let vt = vx * nrm.1 - vy * nrm.0;
             if self.air_t > 0.25 {
-                if vn < -4.6 || vt.abs() > 9.0 || self.th.abs() > 0.5 {
-                    return Hit::Crash;
-                }
                 hit = Hit::Touch(-vn);
             }
+            self.leg_hit(side, vn, vt, px, py, dt);
             let pen = ((top - py) * nrm.1).min(0.5);
             let fnn = (pen * 150_000.0 - vn * 13_000.0).max(0.0);
-            let ft = -clamp(vt * 6_000.0, -0.8 * fnn, 0.8 * fnn);
+            // Ohne Rotor oder Triebwerk hält er auch am Hang fest, statt langsam wegzurutschen
+            let grip = if self.dmg.gone || self.dmg.dead_engine() { 40_000.0 } else { 6_000.0 };
+            let ft = -clamp(vt * grip, -0.8 * fnn, 0.8 * fnn);
             let (cx, cy) = (nrm.0 * fnn + nrm.1 * ft, nrm.1 * fnn - nrm.0 * ft);
             fx += cx;
             fy += cy;
@@ -271,21 +295,75 @@ impl Heli {
         if self.contacts > 0 {
             self.air_t = 0.0;
             self.ground_t += dt;
-            if self.th.abs() > 0.75 {
-                return Hit::Crash;
-            }
         } else {
             self.air_t += dt;
             self.ground_t = 0.0;
         }
 
-        self.vx += fx / m * dt;
-        self.vy += fy / m * dt;
+        let (wx, wy) = self.water(w, m, dt);
+        self.vx += (fx + wx) / m * dt;
+        self.vy += (fy + wy) / m * dt;
         self.om += tq_b / INERTIA * dt;
         self.x += self.vx * dt;
         self.y += self.vy * dt;
         self.th += self.om * dt;
 
+        self.fence(w, dt);
+        self.collide(w, t, dt, m, false);
+        if self.health <= 0.0 || self.dmg.dunk > 1.2 {
+            return Hit::Crash;
+        }
+
+        // Knapp vorbei?
+        let mut near = f32::MAX;
+        for (i, (bx, by, r)) in HULL.iter().enumerate() {
+            let k = if i < 2 { self.yaw } else { 1.0 };
+            let (px, py) = self.to_world(bx * k, *by);
+            near = near.min(w.clearance(px, py) - r);
+        }
+        let quick = len(self.vx, self.vy) > 7.0;
+        self.near_cool -= dt;
+        if near <= 0.0 || self.dmg.hull_t < 0.1 {
+            // Berührt ist nicht haarscharf
+            self.near_t = 0.0;
+            self.near_cool = self.near_cool.max(1.5);
+        }
+        if near < 1.7 && quick && self.near_cool <= 0.0 {
+            self.near_t = 0.5;
+        }
+        hit
+    }
+
+    /// Blickrichtung. Mit krankem Heckrotor dreht er träge und eiert; fällt er ganz aus, dreht das Drehmoment
+    /// des Hauptrotors den Rumpf. Weniger Schub oder Fahrt voraus bremst die Drehung.
+    fn turn(&mut self, cyc: f32, dt: f32) {
+        if cyc * self.dir < -0.15 {
+            self.against += dt;
+        } else {
+            self.against = 0.0;
+        }
+        let air = self.contacts == 0 && self.dmg.hull_t > 0.1;
+        let lost = 1.0 - smooth(0.0, crate::damage::TAIL_LOST, self.dmg.tail);
+        let rate = lost * (0.25 + 1.0 * self.power.min(1.6)) * (1.0 - 0.9 * smooth(7.0, 17.0, self.vx.abs()));
+        self.dmg.spin = air && rate > 0.12;
+        if self.dmg.spin {
+            self.yaw = approach(self.yaw, self.dir, rate * dt);
+            if self.yaw == self.dir {
+                self.dir = -self.dir;
+                self.dmg.half = self.dir > 0.0;
+            }
+            return;
+        }
+        if self.contacts == 0 && (self.vx * self.dir < -5.0 || (self.against > 0.55 && self.vx * self.dir < 1.5)) {
+            self.dir = -self.dir;
+            self.against = 0.0;
+        }
+        self.yaw = approach(self.yaw, self.dir, 2.6 * (1.0 - 0.75 * (1.0 - self.dmg.tail)) * dt);
+        if self.yaw.abs() == 1.0 {
+            self.dmg.half = false;
+        }
+    }
+    pub(crate) fn fence(&mut self, w: &World, dt: f32) {
         // Weiche Weltgrenzen
         if self.x < w.x0 + 8.0 && w.mission != crate::world::M_TUNNEL {
             self.vx += (w.x0 + 8.0 - self.x) * dt * 6.0;
@@ -296,24 +374,6 @@ impl Heli {
         if self.y > w.top {
             self.vy -= (self.y - w.top) * dt * 3.0;
         }
-
-        // Rumpf und Rotor
-        let mut near = f32::MAX;
-        for (i, (bx, by, r)) in HULL.iter().enumerate() {
-            let k = if i < 2 { self.yaw } else { 1.0 };
-            let (px, py) = self.to_world(bx * k, *by);
-            let d = w.clearance(px, py) - r;
-            if d <= 0.0 {
-                return Hit::Crash;
-            }
-            near = near.min(d);
-        }
-        let quick = len(self.vx, self.vy) > 7.0;
-        self.near_cool -= dt;
-        if near < 1.7 && quick && self.near_cool <= 0.0 {
-            self.near_t = 0.5;
-        }
-        hit
     }
 
     /// Verlet-Seil mit Haken; gibt die Last an den Hubschrauber zurück.

@@ -20,6 +20,10 @@ läuft im Browser und als installierte App auch ohne Internet (PWA, WebGL2, WASM
 | Kommando | Team absetzen, Flak umfliegen, Kampfjets rufen, Geiseln heimbringen. Ohne Licht entdeckt dich die Flak später |
 | Nachtsuche | Vermisste im dunklen Tal: Spuren folgen, Leute anleuchten, dann per Seil holen, bevor der Sturm da ist |
 
+Anecken kostet, beendet den Flug aber nicht gleich: Kufen, Rotorblätter, Heckrotor, Triebwerk und Zelle nehmen einzeln
+Schaden und wirken sich aufs Fliegen aus. Am Tankplatz wird ausgebessert. Brennt das Triebwerk, bleiben 22 Sekunden zum Landen;
+ohne Triebwerk trägt die Autorotation, wenn man erst kurz vor dem Boden zieht.
+
 Zu zweit: zwei Hubschrauber, Pilot und Sanitäter oder Pilot und Winde, an einem Gerät oder mit zwei Handys.
 Zwei Handys verbinden sich direkt per WLAN/Hotspot (WebRTC, Kopplung über QR-Code). Bluetooth zwischen zwei
 Handys können Browser nicht.
@@ -42,7 +46,7 @@ npm test        # Physik- und Spieltests, ein Autopilot fliegt die Stufen durch
 ```
 
 - `sim/` – Physik und Spielregeln in Rust, fester 60-Hz-Takt, deterministisch, ohne Abhängigkeiten.
-  `heli.rs` enthält Turbine, Rotor, Auftrieb und Seil, `world.rs` die Level, `game.rs` die Regeln, `drama.rs` Fristen und Störungen,
+  `heli.rs` enthält Turbine, Rotor, Auftrieb und Seil, `damage.rs` Stöße und Schäden, `world.rs` die Level, `game.rs` die Regeln, `drama.rs` Fristen und Störungen,
   `search.rs` Scheinwerfer und Nachtsuche.
   Vom Startwert formen die unteren 16 Bit das Gelände, die oberen wählen nur die Störung.
 - `src/gfx/` – Darstellung mit Three.js. Alle Modelle und Oberflächen entstehen im Code.

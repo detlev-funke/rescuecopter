@@ -186,7 +186,7 @@ impl Game {
                 self.dr.slipped = true;
             }
         }
-        if self.h.iter().any(|h| h.health < 0.999) {
+        if self.h.iter().any(|h| h.dmg.worst(h.health) < 0.95) {
             self.dr.damaged = true;
         }
         if self.phase != PH_FLY {
