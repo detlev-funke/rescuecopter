@@ -1,83 +1,154 @@
 import * as THREE from 'three';
-import { surface } from './materials';
+import { shared } from './atmosphere';
 import type { Terrain } from './terrain';
+import { lakeMaps, waveTexture, type LakeMaps } from './water-maps';
+import { FRAG, VERT } from './water-shader';
 
-/** Gemeinsame Spiegelung der Wasserfläche: Bild der gespiegelten Kamera und deren Abbildung */
-const mirror = { uRefl: { value: null as THREE.Texture | null }, uReflM: { value: new THREE.Matrix4() }, uReflOn: { value: 0 } };
+/** So weit reicht die Wasserfläche zur Kamera hin: Auch im Tiefflug darf ihre vordere Kante nie ins Bild kommen */
+const FRONT = 280;
+/** Das Spiegelbild ist halb so fein wie das Bild und reicht oben um diesen Anteil weiter: Steile Wellenflanken spiegeln, was über dem Bildrand liegt */
+const SCALE = 0.5, MARGIN = 0.22;
 
 /**
- * See: Wellengang folgt dem Wind, das Ufer ist flach und klar, die Tiefe dunkel.
- * shore: Wassertiefe als Textur (0 = Ufer, 1 = 6 m und mehr), rect: deren Lage in der Welt (x, z, Breite, Tiefe)
+ * See einer Mission: Wasserfläche, Ufer und Bergkulisse aus dem Gelände, bei hoher Grafikstufe die gespiegelte Szene.
+ * Die Fläche liegt überall genau auf dem Wasserspiegel der Simulation.
  */
-function waterMaterial(shore: THREE.Texture, rect: THREE.Vector4) {
-  return surface({
-    vdecl: 'uniform mat4 uReflM; varying vec4 vRefl;',
-    vert: 'vRefl = uReflM * vec4(vW, 1.0);',
-    decl: 'uniform sampler2D uShore, uRefl; uniform vec4 uRect; uniform float uReflOn; varying vec4 vRefl;',
-    color: `
-      vec2 q = vW.xz; float wv = 0.3 + uWind.w * 1.1;
-      vec2 a = texture2D(uNoise, q * vec2(0.022, 0.034) + uWind.xy * vec2(26.0, 9.0)).rg;
-      vec2 b = texture2D(uNoise, q * vec2(0.07, 0.10) - uTime * vec2(0.013, 0.008)).gr;
-      vec2 c = texture2D(uNoise, q * 0.33 + uTime * vec2(0.021, -0.016)).rg;
-      vec2 d = (a + b - vec2(0.98)) * wv + (c - 0.5) * 0.3 * wv;
-      if (uWx.z > 0.02) { vec2 g = q * 0.9, id = floor(g), e = fract(g) - 0.5; float r = h1(id), ph = fract(uTime * (1.2 + r) + r * 7.0), k = length(e) - ph * 0.45;
-        d += normalize(e + 1e-4) * sin(k * 50.0) * smoothstep(0.08, 0.0, abs(k)) * (1.0 - ph) * uWx.z * 0.8; }
-      bump_ += vec3(d.x, 0.0, d.y) * 0.5;
-      float depth = texture2D(uShore, (q - uRect.xy) / uRect.zw).r;
-      float foam = smoothstep(0.075, 0.0, depth - a.x * b.y * 0.16) * smoothstep(0.25, 0.6, b.x + c.y * 0.5) + smoothstep(0.82, 0.98, a.x + b.y * 0.5) * uWind.w * 0.5;
-      diffuseColor.rgb = mix(vec3(0.085, 0.17, 0.14), vec3(0.010, 0.060, 0.075), smoothstep(0.0, 0.5, depth));
-      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.75, 0.8, 0.8), foam);
-      diffuseColor.a = 0.3 + 0.66 * smoothstep(0.0, 0.3, depth) + foam * 0.3; rough_ = 0.06 + foam * 0.6; metal_ = 0.0;
-      if (uReflOn > 0.5) {
-        vec3 V = normalize(cameraPosition - vW), N = normalize(vec3(d.x * 0.12, 1.0, d.y * 0.12));
-        float F = (0.02 + 0.98 * pow(1.0 - max(dot(V, N), 0.0), 5.0)) * (1.0 - foam);
-        emit_ += texture2D(uRefl, vRefl.xy / vRefl.w + d * 0.03).rgb * F / max(diffuseColor.a, 0.3);
-        diffuseColor.rgb *= 1.0 - F; spec_ = 0.0;
-      }`,
-  }, { transparent: true, roughness: 0.1 }, { ...mirror, uShore: { value: shore }, uRect: { value: rect } });
-}
-
-/** See einer Mission: Wasserfläche mit Ufer aus der Geländetiefe und Spiegelung der Szene. */
 export class Lake {
   readonly mesh: THREE.Mesh;
+  private maps: LakeMaps;
+  private mats: (THREE.ShaderMaterial | null)[] = [null, null, null];
+  private u = {
+    uShore: { value: null as THREE.Texture | null }, uHorz: { value: null as THREE.Texture | null },
+    uRect: { value: new THREE.Vector4() }, uHRect: { value: new THREE.Vector4() },
+    uRefl: { value: null as THREE.Texture | null }, uReflZ: { value: null as THREE.Texture | null }, uReflM: { value: new THREE.Matrix4() },
+    uReflP: { value: new THREE.Vector4() }, uReflS: { value: new THREE.Vector3() },
+  };
   private refl: THREE.WebGLRenderTarget | null = null; private rcam = new THREE.PerspectiveCamera();
-  private clip = [new THREE.Plane(new THREE.Vector3(0, 1, 0), 0)]; private noClip: THREE.Plane[] = [];
-  private shore: THREE.DataTexture;
+  private pv = new THREE.Matrix4(); private plane = new THREE.Plane(); private up = new THREE.Vector3(0, 1, 0); private clip = new THREE.Vector4(); private size = new THREE.Vector2(); private bg = new THREE.Color();
+  /** Was hinter allem liegt (Himmel); von selbst erkannt, wenn nicht gesetzt */
+  backdrop: THREE.Object3D[] | null = null;
 
-  constructor(terrain: Terrain, readonly level: number) {
-    // Wassertiefe als Textur: daraus entstehen flaches, klares Ufer, Schaumsaum und dunkle Tiefe
-    const tw = 512, th = 256, { x0, x1, z0, z1 } = terrain, d = new Uint8Array(tw * th);
-    for (let v = 0; v < th; v++) for (let u = 0; u < tw; u++) d[v * tw + u] = Math.min(255, Math.max(0, ((level - terrain.at(x0 + ((u + 0.5) / tw) * (x1 - x0), z0 + ((v + 0.5) / th) * (z1 - z0))) / 6) * 255));
-    const t = (this.shore = new THREE.DataTexture(d, tw, th, THREE.RedFormat));
-    t.minFilter = t.magFilter = THREE.LinearFilter; t.needsUpdate = true;
-    this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(x1 - x0, z1 - z0).rotateX(-Math.PI / 2), waterMaterial(t, new THREE.Vector4(x0, z0, x1 - x0, z1 - z0)));
-    this.mesh.receiveShadow = true;
-    this.mesh.position.set((x0 + x1) / 2, level, (z0 + z1) / 2);
+  constructor(private terrain: Terrain, readonly level: number) {
+    const m = (this.maps = lakeMaps(terrain, level, FRONT)), { x0, x1 } = terrain;
+    this.u.uShore.value = m.shore; this.u.uHorz.value = m.horizon; this.u.uRect.value.copy(m.rect); this.u.uHRect.value.copy(m.hrect);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute([x0, 0, m.z0, x1, 0, m.z0, x0, 0, FRONT, x1, 0, FRONT], 3));
+    g.setIndex([0, 2, 1, 1, 2, 3]);
+    this.mesh = new THREE.Mesh(g, this.material(2));
+    this.mesh.position.y = level; this.mesh.visible = m.any;
+    // Vor Rauch, Regen und Gischt zeichnen: die liegen über dem Wasser
+    this.mesh.renderOrder = -5;
   }
+  private material(q: number) {
+    return (this.mats[q] ??= new THREE.ShaderMaterial({
+      defines: { Q: q }, vertexShader: VERT, fragmentShader: FRAG, lights: true, fog: true, transparent: true,
+      uniforms: { ...THREE.UniformsUtils.clone(THREE.UniformsLib.lights), ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog), ...shared, ...this.u, uWave: { value: waveTexture(q > 0) } },
+    }));
+  }
+
   /**
-   * Vor dem eigentlichen Bild: die Szene einmal von unterhalb der Wasserfläche gesehen, in halber Auflösung.
-   * hide: was sich nicht spiegeln soll (Partikel, Regen). Nur bei hoher Grafikstufe.
+   * Welcher Teil des Bildes Wasser zeigt: [links, rechts, oben] in Bildkoordinaten von -1 bis 1, oder null.
+   * Grob und vorsichtig aus dem Wasserraster; verdeckt gilt eine Stelle nur, wenn das Gelände den Blick klar versperrt.
+   */
+  private bounds(c: THREE.PerspectiveCamera): [number, number, number] | null {
+    const { cells, nx, nz, cx, cz, x0, z0 } = this.maps, L = this.level, p = c.position, t = this.terrain;
+    const e = this.pv.multiplyMatrices(c.projectionMatrix, c.matrixWorldInverse).elements;
+    let left = 1, right = -1, top = -2;
+    // Ragt das Gelände bei zs deutlich über den Sehstrahl zum Wasserpunkt (x, zf)?
+    const over = (x: number, zf: number, zs: number) => { const k = (p.z - zs) / (p.z - zf); return t.at(p.x + (x - p.x) * k, zs) > p.y + (L - p.y) * k + 2.5; };
+    const row = (zf: number, zn: number, j: number) => {
+      if (zf > p.z - 3) return;
+      zn = Math.min(zn, p.z - 3);
+      const wf = e[7] * L + e[11] * zf + e[15], wn = e[7] * L + e[11] * zn + e[15];
+      if (wf <= 0 || wn <= 0) return;
+      for (let i = 0; i < nx; i++) {
+        if (!cells[j * nx + i]) continue;
+        const xa = x0 + i * cx, xb = xa + cx, xm = xa + cx / 2;
+        // Bildkoordinaten der vier Ecken (w hängt auch von x ab, falls die Kamera je schwenkt)
+        const ax = (e[0] * xa + e[4] * L + e[8] * zf + e[12]) / (wf + e[3] * xa), bx = (e[0] * xb + e[4] * L + e[8] * zf + e[12]) / (wf + e[3] * xb);
+        const cxn = (e[0] * xa + e[4] * L + e[8] * zn + e[12]) / (wn + e[3] * xa), dx = (e[0] * xb + e[4] * L + e[8] * zn + e[12]) / (wn + e[3] * xb);
+        const lo = Math.min(ax, cxn), hi = Math.max(bx, dx);
+        if (hi < -1 || lo > 1) continue;
+        const yf = (e[1] * xm + e[5] * L + e[9] * zf + e[13]) / (wf + e[3] * xm), yn = (e[1] * xm + e[5] * L + e[9] * zn + e[13]) / (wn + e[3] * xm);
+        if (yf < -1 || yn > 1) continue;
+        // Nur prüfen, was den Ausschnitt noch vergrößern würde
+        if (lo >= left && hi <= right && yf <= top) continue;
+        // Verdeckt? Der Rücken der Spielebene und die Hänge dahinter können den See verbergen.
+        if (zf < -4 && (over(xm, zf, 0) || over(xm, zf, -4 + (zf + 4) * 0.45) || over(xm, zf, -4 + (zf + 4) * 0.8))) continue;
+        left = Math.min(left, Math.max(-1, lo)); right = Math.max(right, Math.min(1, hi)); top = Math.max(top, Math.min(1, yf));
+      }
+    };
+    for (let j = 0; j < nz; j++) row(z0 + j * cz, z0 + (j + 1) * cz, j);
+    // Davor, zur Kamera hin, steht überall Wasser, wo es an der vorderen Geländekante steht
+    row(this.maps.z1, FRONT, nz - 1);
+    return top > -2 ? [left, right, top] : null;
+  }
+
+  /**
+   * Vor dem eigentlichen Bild: die Szene von unterhalb der Wasserfläche gesehen. Nur bei hoher Grafikstufe und nur,
+   * wenn Wasser im Bild ist; gezeichnet wird bloß der Ausschnitt, den das Wasser spiegeln kann.
+   * hide: was sich nicht spiegeln soll (Partikel, Regen).
    */
   render(r: THREE.WebGLRenderer, scene: THREE.Scene, c: THREE.PerspectiveCamera, hide: THREE.Object3D[], quality: number) {
-    const on = quality > 1;
-    mirror.uReflOn.value = on ? 1 : 0;
-    if (!on) return;
-    const v = this.rcam, w = this.level, size = r.getDrawingBufferSize(new THREE.Vector2()).multiplyScalar(0.5).round();
+    const q = Math.min(2, Math.max(0, Math.round(quality))), P = this.u.uReflP.value;
+    this.mesh.material = this.material(q);
+    P.x = 0;
+    if (q < 2 || !this.mesh.visible || c.position.y < this.level + 0.5) return;
+    const b = this.bounds(c);
+    if (!b) return;
+    const v = this.rcam, L = this.level, d = r.getDrawingBufferSize(this.size);
+    const W = Math.max(2, Math.min(1280, Math.round(d.x * SCALE))), H = Math.max(2, Math.round((W * d.y) / d.x)), M = Math.round(H * MARGIN);
     if (!this.refl) {
       const half = r.extensions.has('EXT_color_buffer_float') || r.extensions.has('EXT_color_buffer_half_float');
-      this.refl = new THREE.WebGLRenderTarget(2, 2, { type: half ? THREE.HalfFloatType : THREE.UnsignedByteType, depthBuffer: true });
+      // Mit Verkleinerungsstufen: Raues Wasser liest das Spiegelbild unscharf. Die Tiefe sagt, wie weit das Gespiegelte entfernt ist.
+      const t = (this.refl = new THREE.WebGLRenderTarget(W, H + M, { type: half ? THREE.HalfFloatType : THREE.UnsignedByteType, depthTexture: new THREE.DepthTexture(W, H + M), generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter }));
+      t.scissorTest = true;
     }
-    if (this.refl.width !== Math.max(2, size.x) || this.refl.height !== Math.max(2, size.y)) this.refl.setSize(Math.max(2, size.x), Math.max(2, size.y));
-    mirror.uRefl.value = this.refl.texture;
-    v.fov = c.fov; v.aspect = c.aspect; v.near = c.near; v.far = c.far; v.updateProjectionMatrix();
-    v.position.set(c.position.x, 2 * w - c.position.y, c.position.z); v.rotation.set(-c.rotation.x, 0, 0); v.updateMatrixWorld();
-    mirror.uReflM.value.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1).multiply(v.projectionMatrix).multiply(v.matrixWorldInverse);
-    const all = [this.mesh, ...hide], was = all.map((o) => o.visible), auto = r.shadowMap.autoUpdate;
+    const t = this.refl;
+    if (t.width !== W || t.height !== H + M) t.setSize(W, H + M);
+    this.u.uRefl.value = t.texture; this.u.uReflZ.value = t.depthTexture;
+
+    // Gespiegelte Kamera. Ihr Bild liegt im unteren Teil des Ziels, darüber der Rand für steilere Blickwinkel.
+    v.fov = c.fov; v.aspect = c.aspect; v.near = c.near; v.far = c.far;
+    v.position.set(c.position.x, 2 * L - c.position.y, c.position.z); v.rotation.set(-c.rotation.x, 0, 0); v.updateMatrixWorld();
+    const sy = H / (H + M), th = 2 * Math.tan((c.fov * Math.PI) / 360);
+    this.u.uReflM.value.set(0.5, 0, 0, 0.5, 0, 0.5 * sy, 0, 0.5 * sy, 0, 0, 0.5, 0.5, 0, 0, 0, 1).multiply(c.projectionMatrix).multiply(v.matrixWorldInverse);
+    this.u.uReflS.value.set(1 / (th * c.aspect), sy / th, H + M);
+    // Ausschnitt: Wasser unten im Bild spiegelt, was im Spiegelbild oben liegt
+    const px0 = Math.max(0, Math.floor((b[0] * 0.5 + 0.44) * W)), px1 = Math.min(W, Math.ceil((b[1] * 0.5 + 0.56) * W)), py0 = Math.max(0, Math.floor((0.46 - b[2] * 0.5) * H));
+    v.setViewOffset(W, H, px0, -M, px1 - px0, H + M - py0); v.updateProjectionMatrix();
+    t.viewport.set(px0, py0, px1 - px0, H + M - py0); t.scissor.copy(t.viewport);
+
+    const sky = this.backdrop ?? scene.children.filter((o) => { const m = (o as THREE.Mesh).material as THREE.Material | undefined; return o.renderOrder < 0 && !!m && m.depthTest === false; });
+    const all = [this.mesh, ...hide], was = all.map((o) => o.visible), skyWas = sky.map((o) => o.visible);
+    const auto = r.shadowMap.autoUpdate, clear = r.autoClear, target = r.getRenderTarget(), alpha = r.getClearAlpha();
     all.forEach((o) => { o.visible = false; });
-    this.clip[0].constant = -w + 0.15; r.clippingPlanes = this.clip; r.shadowMap.autoUpdate = false;
-    r.setRenderTarget(this.refl); r.render(scene, v); r.setRenderTarget(null);
-    r.clippingPlanes = this.noClip; r.shadowMap.autoUpdate = auto;
-    all.forEach((o, i) => { o.visible = was[i]; });
+    r.getClearColor(this.bg); r.setClearColor(shared.uHor.value, 1);
+    r.shadowMap.autoUpdate = false; r.autoClear = false;
+    r.setRenderTarget(t); r.clear();
+    // Himmel zuerst und mit unverzerrter Abbildung: Er rechnet seine Blickrichtung aus der Projektion zurück
+    t.texture.generateMipmaps = false;
+    for (const o of sky) if (o.visible) r.render(o, v);
+    t.texture.generateMipmaps = true;
+    sky.forEach((o) => { o.visible = false; });
+    // Alles unter dem Wasserspiegel abschneiden, indem die vordere Grenzfläche der Abbildung auf die Wasserfläche gelegt wird
+    // (schiefe Projektion nach Lengyel). So brauchen die Materialien keine eigene Schnittebene.
+    const pl = this.plane.set(this.up, -(L - 0.12)).applyMatrix4(v.matrixWorldInverse), k = this.clip.set(pl.normal.x, pl.normal.y, pl.normal.z, pl.constant);
+    const pe = v.projectionMatrix.elements, qx = (Math.sign(k.x) + pe[8]) / pe[0], qy = (Math.sign(k.y) + pe[9]) / pe[5], qw = (1 + pe[10]) / pe[14];
+    const dq = k.x * qx + k.y * qy - k.z + k.w * qw;
+    // Tiefenwert mal Abstand der Wasserstelle mal P.y = Anteil des Spiegelwegs, der hinter der Wasserfläche liegt
+    P.y = dq / -k.w;
+    k.multiplyScalar(2 / dq);
+    pe[2] = k.x; pe[6] = k.y; pe[10] = k.z + 1; pe[14] = k.w;
+    v.projectionMatrixInverse.copy(v.projectionMatrix).invert();
+    r.render(scene, v);
+    r.setRenderTarget(target); r.setClearColor(this.bg, alpha);
+    r.shadowMap.autoUpdate = auto; r.autoClear = clear;
+    all.forEach((o, i) => { o.visible = was[i]; }); sky.forEach((o, i) => { o.visible = skyWas[i]; });
+    P.x = 1;
   }
-  dispose() { this.refl?.dispose(); this.shore.dispose(); this.mesh.geometry.dispose(); mirror.uReflOn.value = 0; }
+  dispose() {
+    this.refl?.depthTexture?.dispose(); this.refl?.dispose(); this.maps.shore.dispose(); this.maps.horizon.dispose();
+    this.mesh.geometry.dispose(); for (const m of this.mats) m?.dispose();
+  }
 }
