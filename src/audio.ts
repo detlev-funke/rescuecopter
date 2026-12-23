@@ -109,6 +109,11 @@ export class Sound {
       case Ev.Touch: this.burst(420, 90, 0.16, 0.4); break;
       case Ev.Jump: this.burst(900, 1500, 0.09, 0.12, 'bandpass'); break;
       case Ev.Drop: this.tones([330, 440], 0.06, 0.12, 0.12); break;
+      // Vorläufige Töne der Nachtsuche
+      case Ev.Found: this.tones([523, 784, 1047], 0.08, 0.3, 0.16); break;
+      case Ev.Clue: this.tones([587, 698], 0.09, 0.2, 0.1); break;
+      case Ev.Beep: this.tones([1480], 0, 0.07, 0.045); break;
+      case Ev.Flare: this.burst(500, 2600, 0.9, 0.3, 'bandpass'); break;
       case Ev.Storm: this.tones([440, 440, 660], 0.13, 0.22, 0.14); break;
     }
   }

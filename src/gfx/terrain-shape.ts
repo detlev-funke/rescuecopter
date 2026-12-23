@@ -51,7 +51,7 @@ export class Shape {
     // hängen bleiben kann, klar vom dunstigen Hintergrund ab. An Landeplätzen bleibt es eben.
     let flat = 0;
     if (d < 70) for (const p of this.pads) flat = Math.max(flat, 1 - sstep(Math.max(p.x0 - x, x - p.x1), 14, 50));
-    const drop = sstep(d, 1, 62) * [20, 0, 85, 0, 55][m] * (1 - flat * (1 - sstep(d, 34, 70)));
+    const drop = sstep(d, 1, 62) * [20, 0, 85, 0, 55, 24][m] * (1 - flat * (1 - sstep(d, 34, 70)));
     const local = (fbm2(x * 0.045, z * 0.045, 11, 4) - 0.5) * Math.min(18, d * 0.32);
     if (m === Mission.School) {
       const lake = sstep(16 - s, 0, 14) * (1 - sstep(d, 190, 330));
@@ -66,6 +66,16 @@ export class Shape {
         // Gipfel laufen nicht in Nadeln aus, sondern in breite Köpfe wie bei den Türmen der Dolomiten
         if (y > 200) y = 200 + 70 * (1 - Math.exp((200 - y) / 70));
       }
+      return y;
+    }
+    if (m === Mission.Search) {
+      // Bewaldetes Tal: Klamm und See ziehen sich in die Tiefe, die Klamm in Windungen und immer schmaler.
+      // Dahinter runde Waldrücken, darüber einzelne höhere Köpfe.
+      const g2 = sim.ground(x + Math.sin(d * 0.034 + 0.4) * 17 * sstep(d, 2, 50)), low = sstep(33 - g2, 0, 18), wide = sstep(9 - s, 0, 6);
+      const open = low * (1 - sstep(d, 70 + wide * 60, 190 + wide * 130)), side = s + local * 1.3 - drop * (1 - 0.6 * low);
+      const far = sstep(d, 80, 400), back = 1 - 0.7 * wide * (1 - sstep(d, 170, 330));
+      let y = side + (Math.min(g2 + local * 0.25 * (1 - wide), side) - side) * open;
+      if (far > 0) y += far * back * (fbm2(x * 0.0046 + 11, z * 0.0062, 61, 4) * 120 - 22 + erosion(x * 0.0035 + 3, z * 0.0035, 67, 5) * 105 * sstep(d, 200, 470));
       return y;
     }
     if (m === Mission.Everest) {

@@ -132,7 +132,6 @@ export const SKID_X = 1.55, SKID_Y = -1.75;
 
 export class Helicopter {
   readonly root = new THREE.Group();
-  readonly spot: THREE.SpotLight;
   private yawG = new THREE.Group();
   private rotor = new THREE.Group();
   private fan: THREE.Mesh;
@@ -140,11 +139,10 @@ export class Helicopter {
   private blades: THREE.Mesh;
   private beacon = glow(0xff3020, 2.2);
   private strobe = glow(0xffffff, 2.6);
-  private cone: THREE.Mesh;
   private angle = 0;
   private skids: THREE.Mesh;
 
-  constructor(l: Livery, night: boolean, shadowSpot = false) {
+  constructor(l: Livery, night: boolean) {
     const { map, orm } = paint(l);
     const skin = new THREE.MeshStandardMaterial({ map, roughnessMap: orm, metalnessMap: orm, roughness: 1, metalness: 1, envMapIntensity: 1.7 });
     const dark = plain(0x1b1d20, 0.55, 0.4), metal = plain(0x9aa0a6, 0.35, 0.85);
@@ -179,7 +177,7 @@ export class Helicopter {
     for (const x of [0.85, -0.85]) skids.push(tube([[x, -1.69, 1.12], [x, -1.3, 0.92], [x, -0.92, 0.4], [x, -0.92, -0.4], [x, -1.3, -0.92], [x, -1.69, -1.12]], 0.05));
     this.skids = add(mergeGeometries(skids)!, dark);
 
-    // Mast, Rotorkopf, Auspuff, Winde, Suchscheinwerfer
+    // Mast, Rotorkopf, Auspuff, Winde (der Scheinwerfer steht in searchlight.ts)
     add(mergeGeometries([
       at(new THREE.CylinderGeometry(0.09, 0.13, 0.55, 12), 0, 1.55, 0),
       at(new THREE.CylinderGeometry(0.24, 0.24, 0.1, 16), 0, 1.6, 0),
@@ -189,7 +187,6 @@ export class Helicopter {
     add(mergeGeometries([
       at(new THREE.CylinderGeometry(0.17, 0.17, 0.4, 14).rotateX(Math.PI / 2), 0, -0.98, 0),
       at(new THREE.BoxGeometry(0.5, 0.12, 0.5), 0, -0.88, 0),
-      at(new THREE.SphereGeometry(0.17, 12, 8), 1.75, -0.86, 0),
     ])!, dark);
 
     // Hauptrotor
@@ -227,31 +224,16 @@ export class Helicopter {
     const red = glow(0xff2a1a, 0.8), green = glow(0x35ff6a, 0.8);
     red.position.set(0.3, -0.7, -1.15); green.position.set(0.3, -0.7, 1.15);
     this.yawG.add(this.beacon, this.strobe, red, green);
-
-    this.spot = new THREE.SpotLight(0xfff1d6, (this.spotI = night ? 900 : 0), 90, 0.42, 0.65, 1.6);
-    this.spot.position.set(1.8, -0.8, 0.2);
-    this.spot.target.position.set(16, -8, -2);
-    this.spot.castShadow = shadowSpot;
-    this.yawG.add(this.spot, this.spot.target);
-    this.cone = new THREE.Mesh(new THREE.ConeGeometry(4.2, 17, 28, 1, true).translate(0, -8.5, 0), new THREE.ShaderMaterial({
-      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
-      vertexShader: 'varying float h; varying vec3 n, v; void main(){ h = -position.y / 17.0; n = normalize(normalMatrix * normal); vec4 m = modelViewMatrix * vec4(position,1.0); v = normalize(-m.xyz); gl_Position = projectionMatrix * m; }',
-      fragmentShader: 'varying float h; varying vec3 n, v; void main(){ float f = pow(abs(dot(normalize(n), v)), 2.0); gl_FragColor = vec4(vec3(1.0,0.93,0.78) * f * pow(1.0 - h, 1.8) * 0.16, 1.0); }',
-    }));
-    this.cone.position.copy(this.spot.position);
-    this.cone.rotation.z = Math.atan2(14.2, 7.2);
-    this.cone.visible = night;
-    this.yawG.add(this.cone);
   }
 
-  private spotI = 0; private shown = true;
+  private shown = true;
   /**
-   * Nach dem Absturz ausblenden. Über Ebenen statt über visible: So bleibt das Scheinwerferlicht für den Renderer vorhanden.
-   * Verschwände es, müsste er im Bild der Explosion alle beleuchteten Materialien neu übersetzen, und das ruckt.
+   * Nach dem Absturz ausblenden. Über Ebenen statt über visible: So bleibt jedes Licht am Hubschrauber für den Renderer vorhanden.
+   * Verschwände eines, müsste er im Bild der Explosion alle beleuchteten Materialien neu übersetzen, und das ruckt.
    */
   show(v: boolean) {
     if (v === this.shown) return;
-    this.shown = v; this.spot.intensity = v ? this.spotI : 0;
+    this.shown = v;
     this.root.traverse((o) => { if (!(o as THREE.Light).isLight) o.layers.set(v ? 0 : 1); });
   }
   /** Kufengestell federt ein: Anhebung vorn und hinten (in Blickrichtung), damit es auf dem Boden aufliegt */

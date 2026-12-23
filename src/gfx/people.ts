@@ -60,6 +60,10 @@ class Figure {
     } else if (st === St.Hurt) {
       body.rotation.z = Math.PI / 2; body.position.y = 0.2;
       aL.rotation.z = 2.4 + Math.sin(t * 4) * 0.4; aR.rotation.z = 0.2; lL.rotation.z = 0.35; lR.rotation.z = 0;
+    } else if (st === St.Lost && run <= 0.15) {
+      // Vermisst: kauert erschöpft am Boden und winkt noch nicht
+      body.rotation.y = face > 0 ? -0.5 : Math.PI + 0.5; body.position.y = -0.62;
+      aL.rotation.z = 0.9; aR.rotation.z = 0.8; lL.rotation.z = 1.75; lR.rotation.z = 1.5 + Math.sin(t * 1.3) * 0.05;
     } else if (Math.abs(vy) > 1.5) {
       aL.rotation.z = 2.2; aR.rotation.z = -1.2; lL.rotation.z = 0.8; lR.rotation.z = -0.5;
     } else if (run > 0.15) {

@@ -8,7 +8,8 @@ läuft im Browser und als installierte App auch ohne Internet (PWA, WebGL2, WASM
 - **Schub:** Hebel links, stufenlos. Er bleibt stehen, wo du ihn loslässt. Der gelbe Pfeil zeigt den Schub zum Schweben.
 - **Neigen:** rechts, wahlweise Tasten oder analoger Regler (Einstellungen).
 - **Seil:** aus- und einfahren. Wer am Haken hängt, wird beim Einholen an Bord gezogen.
-- **Tastatur:** W/S oder ↑/↓ Schub, A/D oder ←/→ neigen, Leertaste/Enter Seil, Q/J Kampfjets, Esc Pause.
+- **Licht:** schaltet den Suchscheinwerfer. Er zielt von selbst: im Flug voraus, im Schweben schwenkt er und hält fest, was er streift. Zu zweit zielt mit links/rechts, wer an der Winde das Seil eingeholt hat oder als Sanitäter an Bord sitzt.
+- **Tastatur:** W/S oder ↑/↓ Schub, A/D oder ←/→ neigen, Leertaste/Enter Seil, L/K Licht, Q/J Kampfjets, Esc Pause.
 
 | Mission | Worum es geht |
 | --- | --- |
@@ -16,7 +17,8 @@ läuft im Browser und als installierte App auch ohne Internet (PWA, WebGL2, WASM
 | Häuserschlucht | Dächer, Gerüste, Straßenschluchten, Kräne |
 | Mount Everest | dünne Luft, Böen, Eistürme |
 | Tunnel | endlos, die Feuerwalze kommt von hinten |
-| Kommando | Team absetzen, Flak umfliegen, Kampfjets rufen, Geiseln heimbringen |
+| Kommando | Team absetzen, Flak umfliegen, Kampfjets rufen, Geiseln heimbringen. Ohne Licht entdeckt dich die Flak später |
+| Nachtsuche | Vermisste im dunklen Tal: Spuren folgen, Leute anleuchten, dann per Seil holen, bevor der Sturm da ist |
 
 Zu zweit: zwei Hubschrauber, Pilot und Sanitäter oder Pilot und Winde, an einem Gerät oder mit zwei Handys.
 Zwei Handys verbinden sich direkt per WLAN/Hotspot (WebRTC, Kopplung über QR-Code). Bluetooth zwischen zwei
@@ -35,7 +37,7 @@ npm test        # Physik- und Spieltests, ein Autopilot fliegt die Stufen durch
 ```
 
 - `sim/` – Physik und Spielregeln in Rust, fester 60-Hz-Takt, deterministisch, ohne Abhängigkeiten.
-  `heli.rs` enthält Turbine, Rotor, Auftrieb und Seil, `world.rs` die Level, `game.rs` die Regeln.
+  `heli.rs` enthält Turbine, Rotor, Auftrieb und Seil, `world.rs` die Level, `game.rs` die Regeln, `search.rs` Scheinwerfer und Nachtsuche.
 - `src/gfx/` – Darstellung mit Three.js. Alle Modelle und Oberflächen entstehen im Code.
 - `src/sim.ts` – Brücke zur Simulation. Die Offsets müssen zu `sim/src/lib.rs` passen.
 - `src/net.ts` – Koop über zwei Geräte: Es werden nur Eingaben übertragen, beide Seiten rechnen dasselbe Spiel.

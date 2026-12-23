@@ -4,7 +4,7 @@ import { reliefFrag, reliefVert, type Relief } from './terrain-relief';
 
 export type Ground = 'alpine' | 'street' | 'snow' | 'tunnel' | 'desert';
 /** Boden je Mission */
-export const GROUNDS: Ground[] = ['alpine', 'street', 'snow', 'tunnel', 'desert'];
+export const GROUNDS: Ground[] = ['alpine', 'street', 'snow', 'tunnel', 'desert', 'alpine'];
 /** Feinrelief je Boden: Tiefe der Rinnen und Grate, der Buckel und der Steine in Metern */
 export const RELIEF: Record<Ground, Relief | null> = {
   alpine: { a: 15, b: 2.6, c: 0.3, s: 1.6, k: 0.2 }, street: null, snow: { a: 22, b: 3.6, c: 0.22, s: 2.2, k: 0.22 }, tunnel: null, desert: { a: 7, b: 1.5, c: 0.1, s: 1.8, k: 0.3 },

@@ -11,7 +11,7 @@ const PI: f32 = std::f32::consts::PI;
 /// Halber Öffnungswinkel, in dem jemand als angeleuchtet gilt; das Bild in src/gfx/searchlight.ts ist genauso breit.
 pub const CONE: f32 = 0.16;
 /// So lange muss das Licht auf einer Person oder einer Spur liegen
-const DWELL: f32 = 0.7;
+const DWELL: f32 = 0.9;
 pub const MAX_CLUES: usize = 24;
 
 pub const Q_TORCH: u8 = 1;
@@ -186,7 +186,7 @@ impl Game {
 
     /// Reichweite des Lichts zum Suchen; im aufziehenden Nebel wird sie kürzer
     fn reach(&self) -> f32 {
-        lerp(88.0, 62.0, self.s.front)
+        lerp(62.0, 48.0, self.s.front)
     }
     /// Liegt irgendein Scheinwerferkegel auf dieser Stelle, ohne dass etwas im Weg steht?
     pub fn lit(&self, x: f32, y: f32) -> bool {
