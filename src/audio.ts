@@ -89,7 +89,7 @@ export class Sound {
       o.connect(g).connect(this.master); o.start(t); o.stop(t + len);
     });
   }
-  event(k: number) {
+  event(k: number, v = 0) {
     if (!this.ctx) return;
     switch (k) {
       case Ev.Crash: this.burst(1500, 60, 1.7, 0.8); this.burst(180, 40, 2.2, 1.2); break;
@@ -107,6 +107,11 @@ export class Sound {
       case Ev.Hit: this.burst(1600, 150, 0.35, 0.6); this.tones([170], 0, 0.25, 0.3); break;
       case Ev.Jet: this.burst(250, 1500, 1.5, 0.45, 'bandpass'); break;
       case Ev.Touch: this.burst(420, 90, 0.16, 0.4); break;
+      // Vorläufig, bis die richtigen Klänge da sind
+      case Ev.Scrape: this.burst(1300, 500, 0.12, 0.12 + 0.2 * Math.min(1, v), 'bandpass'); break;
+      case Ev.Bump: this.burst(500, 70, 0.22, Math.min(0.9, 0.25 + v * 0.07)); break;
+      case Ev.Blade: this.burst(1900, 300, v > 1.5 ? 0.7 : 0.09, 0.3 + 0.35 * Math.min(1, v), 'bandpass'); break;
+      case Ev.Part: if (v < 100000 && v % 100 !== 13 && v % 100 !== 16) this.tones([587, 440], 0.14, 0.2, 0.12); else this.tones([523, 659, 880], 0.08, 0.25, 0.12); break;
       case Ev.Jump: this.burst(900, 1500, 0.09, 0.12, 'bandpass'); break;
       case Ev.Drop: this.tones([330, 440], 0.06, 0.12, 0.12); break;
       case Ev.Storm: this.tones([440, 440, 660], 0.13, 0.22, 0.14); break;

@@ -5,6 +5,7 @@ import type { Forecast } from './gfx/weather';
 import { Controls, type Role, type Steer } from './input';
 import { Sound } from './audio';
 import { Reporter } from './report';
+import { DamageHud, damageTip, partToast } from './damage-hud';
 import { Updater } from './update';
 import { drawQR, Link, Lockstep, openCamera, scan, type StartMsg } from './net';
 
@@ -20,7 +21,7 @@ const MISSIONS = [
   { id: Mission.Commando, name: 'Kommando', text: 'Bleib unter dem Feuer der Flak, setz das Team am roten Kreuz ab und bring die Geiseln nach Hause. Kampfjets auf Abruf.' },
 ];
 const MODES = [
-  { id: Mode.Duo, name: 'Zwei Hubschrauber', text: 'Jeder fliegt selbst, gerettet wird gemeinsam. Nicht berühren!' },
+  { id: Mode.Duo, name: 'Zwei Hubschrauber', text: 'Jeder fliegt selbst, gerettet wird gemeinsam. Haltet Abstand!' },
   { id: Mode.Runner, name: 'Pilot und Sanitäter', text: 'Einer fliegt, der andere seilt sich ab, rennt und springt zu den Verletzten.' },
   { id: Mode.Winch, name: 'Pilot und Winde', text: 'Einer fliegt, der andere steuert das lange Seil.' },
 ];
@@ -36,7 +37,7 @@ const save = () => { try { localStorage.setItem('rescuecopter', JSON.stringify(s
 
 // ---------- Spielzustand ----------
 let sim: Sim, view: View, reporter: Reporter, updater: Updater | null = null;
-const sound = new Sound();
+const sound = new Sound(), damage = new DamageHud($('hud'));
 let playing = false, paused = false, mission: number = Mission.School, stage = 1, mode: number = Mode.Solo, coopMode: number = Mode.Duo;
 let pads: Controls[] = [];
 let link: Link | null = null, lock: Lockstep | null = null, me = 0;
@@ -133,7 +134,8 @@ function tick(): boolean {
 }
 let nearCount = 0;
 function event(k: number, v: number) {
-  if (k !== Ev.Shot || Math.random() < 0.8) sound.event(k);
+  // Ein Verlust ohne Explosion klingt nur nach Aufprall
+  if (k !== Ev.Shot || Math.random() < 0.8) sound.event(k === Ev.Crash && !v ? Ev.Bump : k, v);
   const runnerId = sim.cur[H.runner];
   switch (k) {
     case Ev.Grab: if (v !== runnerId && mode !== Mode.Winch) toast('Am Haken! Seil einholen'); break;
@@ -150,6 +152,7 @@ function event(k: number, v: number) {
     case Ev.Gun: toast(`Flak ausgeschaltet +${v}`, 'good'); break;
     case Ev.Drop: toast(v ? `Abgesetzt, noch ${v}` : 'Team abgesetzt. In Deckung!'); break;
     case Ev.Storm: toast('Geiseln frei! Hol sie ab', 'good'); break;
+    case Ev.Part: toast(...partToast(v)); break;
     case Ev.Clear: toast(`Stufe geschafft +${v}`, 'good'); break;
   }
 }
@@ -181,6 +184,7 @@ function tip(): string {
   if (paused || isOver) return '';
   const g = (f: number) => sim.heli(0, f), v = sim.view;
   if (sim.cur[H.phase] !== Phase.Fly) return '';
+  const hurt = damageTip(sim, view.focus === 'heli1' ? 1 : 0); if (hurt) return hurt;
   const touch = matchMedia('(pointer: coarse)').matches;
   if (g(C.n) < 0.85 && g(C.contacts) > 0) return g(C.engine) ? 'Die Turbine läuft hoch …' : touch ? 'Schieb den Schubhebel links ein Stück hoch' : 'Halt W oder ↑, um Schub zu geben';
   if (mode !== Mode.Solo) return mode === Mode.Runner && sim.cur[H.time] < 25 ? 'Sanitäter: „Sprung“ bringt dich ans ausgefahrene Seil und wieder runter' : '';
@@ -218,6 +222,7 @@ function hud() {
   const fly = c[H.phase] === Phase.Fly && g(C.alive) > 0, air = g(C.contacts) === 0;
   const lowN = air && g(C.n) < 0.88, lowF = g(C.fuel) < 0.2 && mission !== Mission.Tunnel;
   dial('dRotor', g(C.n), lowN); dial('dFuel', g(C.fuel), lowF); dial('dHull', g(C.health), g(C.health) < 0.45);
+  damage.draw(sim, view.focus === 'both' ? [0, 1] : [i]);
   put('alt', mission === Mission.Everest ? `${fmt(5200 + g(C.y) * 11)} m` : `${fmt(Math.max(0, g(C.agl)))} m`);
   put('air', `${Math.round(g(C.rho) * 100)} %`);
   const w = c[H.wind]; put('wind', Math.abs(w) < 0.6 ? 'still' : `${w > 0 ? '→' : '←'} ${fmt(Math.abs(w) * 3.6)}`);

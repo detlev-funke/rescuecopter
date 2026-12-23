@@ -71,6 +71,10 @@ h2{font-size:36px;line-height:1.05;font-weight:700}
 #pauseBtn svg{width:26px;margin:auto}
 #bugBtn{position:absolute;right:calc(var(--r) + 54px);top:calc(var(--t) - 4px);width:46px;height:46px;pointer-events:auto;background:#1a0f0d80;border-radius:4px;z-index:3}
 #bugBtn svg{width:26px;margin:auto;stroke-width:1.9}
+#dmg{position:absolute;right:var(--r);top:calc(var(--t) + 50px);display:grid;gap:6px}
+#dmg svg{width:100px;height:39px;stroke:#1a0f0d;stroke-width:1.2;filter:drop-shadow(0 1px 2px #000c)}
+#dmg .hurt{animation:hurt .5s 2}
+@keyframes hurt{50%{fill:#fff;stroke:#ff4a32;stroke-width:4}}
 #arrow{position:absolute;left:0;top:0;display:flex;align-items:center;gap:6px;font-size:17px;font-weight:700;color:var(--sun);will-change:transform}
 #arrow svg{width:30px;filter:drop-shadow(0 1px 2px #000c)}
 #tip{position:absolute;left:50%;top:calc(var(--t) + 52px);transform:translateX(-50%);background:#fff;color:#2a0f0b;text-shadow:none;padding:8px 16px;border-radius:4px;font-size:19px;line-height:1.2;max-width:min(520px,60vw);text-align:center;text-wrap:balance}

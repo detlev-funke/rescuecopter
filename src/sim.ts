@@ -10,7 +10,7 @@ export const H = {
 export const C = {
   x: 0, y: 1, vx: 2, vy: 3, th: 4, yaw: 5, n: 6, n1: 7, col: 8, fuel: 9, health: 10, rope: 11,
   cabin: 12, hang: 13, landed: 14, alive: 15, hover: 16, rho: 17, agl: 18, thrust: 19, power: 20,
-  engine: 21, vrs: 22, ropeOut: 23, dir: 24, contacts: 25,
+  engine: 21, vrs: 22, ropeOut: 23, dir: 24, contacts: 25, parts: 26, flags: 27, fire: 28,
 } as const;
 
 export const O_HELI = 64, HELI_STRIDE = 32, O_ROPE = 128, NODES = 14;
@@ -33,7 +33,13 @@ export const enum St { Wait, Hang = 2, Aboard, Walk, Gone, Chute, Hurt = 8, Depl
 export const enum Kind { Civil, Troop, Runner }
 export const enum Ev {
   Crash = 1, Grab, Aboard, Saved, Fell, Refuel, Near, Soft, Shot, Hit, Jet, Boom, Gun, Drop, Clear, Life, Touch, Jump, Secure, Storm,
+  Scrape, Bump, Blade, Part,
 }
+/** Zustand der Bauteile 0..1 (gepackt in C.parts, je vier Bit) */
+export const enum Part { Front, Rear, Rotor, Tail, Engine, Cell }
+export const partOf = (packed: number, p: Part) => ((packed >> (p * 4)) & 15) / 15;
+/** Lagen in C.flags */
+export const enum Flag { Spin = 1, Half = 2, RotorOff = 4, Repair = 8, Exploded = 16, Stranded = 32, Lying = 64, Wet = 128 }
 export const BTN = { rope: 1, jets: 2, jump: 4, again: 8 } as const;
 
 /** Eingaben eines Spielers, so wie sie auch übers Netz gehen. */
