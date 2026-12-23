@@ -1,1 +1,43 @@
-# rescuecopter
+# Rescuecopter
+
+Rettungshubschrauber-Geschicklichkeitsspiel fürs Handy. 2D-Flug mit echter Physik in einer 3D-Landschaft,
+läuft im Browser und als installierte App auch ohne Internet (PWA, WebGL2, WASM).
+
+## Spielen
+
+- **Schub:** Hebel links, stufenlos. Er bleibt stehen, wo du ihn loslässt. Der gelbe Pfeil zeigt den Schub zum Schweben.
+- **Neigen:** rechts, wahlweise Tasten oder analoger Regler (Einstellungen).
+- **Seil:** aus- und einfahren. Wer am Haken hängt, wird beim Einholen an Bord gezogen.
+- **Tastatur:** W/S oder ↑/↓ Schub, A/D oder ←/→ neigen, Leertaste/Enter Seil, Q/J Kampfjets, Esc Pause.
+
+| Mission | Worum es geht |
+| --- | --- |
+| Bergsee | Einstieg mit Tipps: Inseln und Felsnadeln |
+| Häuserschlucht | Dächer, Gerüste, Straßenschluchten, Kräne |
+| Mount Everest | dünne Luft, Böen, Eistürme |
+| Tunnel | endlos, die Feuerwalze kommt von hinten |
+| Kommando | Team absetzen, Flak umfliegen, Kampfjets rufen, Geiseln heimbringen |
+
+Zu zweit: zwei Hubschrauber, Pilot und Sanitäter oder Pilot und Winde, an einem Gerät oder mit zwei Handys.
+Zwei Handys verbinden sich direkt per WLAN/Hotspot (WebRTC, Kopplung über QR-Code). Bluetooth zwischen zwei
+Handys können Browser nicht.
+
+## Entwickeln
+
+Benötigt Node 22+, Rust und das WASM-Ziel (`rustup target add wasm32-unknown-unknown`).
+
+```sh
+npm install
+npm run dev     # baut und liefert unter http://localhost:8080 aus
+npm run build   # fertiges Spiel nach dist/web (beliebiger statischer HTTPS-Webspace genügt)
+npm run check   # TypeScript prüfen
+npm test        # Physik- und Spieltests, ein Autopilot fliegt die Stufen durch
+```
+
+- `sim/` – Physik und Spielregeln in Rust, fester 60-Hz-Takt, deterministisch, ohne Abhängigkeiten.
+  `heli.rs` enthält Turbine, Rotor, Auftrieb und Seil, `world.rs` die Level, `game.rs` die Regeln.
+- `src/gfx/` – Darstellung mit Three.js. Alle Modelle und Oberflächen entstehen im Code.
+- `src/sim.ts` – Brücke zur Simulation. Die Offsets müssen zu `sim/src/lib.rs` passen.
+- `src/net.ts` – Koop über zwei Geräte: Es werden nur Eingaben übertragen, beide Seiten rechnen dasselbe Spiel.
+
+Schrift: Barlow Condensed (SIL Open Font License 1.1).

@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Rescuecopter</title>
+<meta name="claude:search" content="Hubschrauber-Rettungsspiel im Browser. Man steuert Schub und Neigung eines Rettungshubschraubers, holt Menschen mit dem Seil von Dächern, Felsen und Bergen und fliegt durch einen Tunnel. Realistische 3D-Landschaften in Seitenansicht, Touch- und Tastatursteuerung. Auch: Helikopterspiel, Geschicklichkeitsspiel, helicopter rescue game.">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="description" content="Rettungsflieger-Geschicklichkeitsspiel mit echter Flugphysik. Läuft offline.">
+<meta name="theme-color" content="#8f130c">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Rescuecopter">
+<!--pwa-->
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-180.png">
+<!--/pwa-->
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="c" aria-label="Spielfeld"></canvas>
+
+<div id="hud" hidden>
+  <div class="tl"><strong id="score">0</strong><span id="goal"></span><span id="lives"></span></div>
+  <div class="dials">
+    <div class="dial" id="dRotor"><span>Rotor</span><i><b></b></i></div>
+    <div class="dial" id="dFuel"><span>Sprit</span><i><b></b></i></div>
+    <div class="dial" id="dHull"><span>Zelle</span><i><b></b></i></div>
+    <div class="num"><span>Höhe</span><b id="alt">0 m</b></div>
+    <div class="num" id="airBox"><span>Luft</span><b id="air">100 %</b></div>
+    <div class="num"><span>Wind</span><b id="wind">0</b></div>
+  </div>
+  <button id="pauseBtn" type="button" aria-label="Pause"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg></button>
+  <div id="arrow"><svg viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></svg><span></span></div>
+  <p id="tip" hidden></p>
+  <div id="toasts" aria-live="polite"></div>
+</div>
+<div id="panes"></div>
+
+<main id="menu">
+  <section class="side">
+    <h1>Rescuecopter</h1>
+    <ul id="missions"></ul>
+    <nav>
+      <button type="button" data-go="coop">Zu zweit</button>
+      <button type="button" data-go="settings">Einstellungen</button>
+    </nav>
+  </section>
+  <section class="brief">
+    <p id="blurb"></p>
+    <div class="row">
+      <div class="stage" id="stageBox"><button type="button" id="stageDown" aria-label="Stufe niedriger">−</button><span id="stageNo">Stufe 1</span><button type="button" id="stageUp" aria-label="Stufe höher">+</button></div>
+      <button type="button" class="go" id="play">Abheben</button>
+    </div>
+  </section>
+</main>
+
+<div class="sheet" id="coop" hidden><div>
+  <h2>Zu zweit fliegen</h2>
+  <div class="opts" id="coopModes"></div>
+  <p class="note" id="coopFor"></p>
+  <div class="row wrap">
+    <button type="button" class="go" id="coopLocal">An diesem Gerät</button>
+    <button type="button" class="go alt" id="coopHost">Zwei Handys: eröffnen</button>
+    <button type="button" class="go alt" id="coopJoin">Zwei Handys: beitreten</button>
+    <button type="button" class="plain" data-back>Zurück</button>
+  </div>
+  <p class="note" id="coopNote"></p>
+</div></div>
+
+<div class="sheet" id="pair" hidden><div>
+  <h2 id="pairTitle">Verbinden</h2>
+  <p id="pairText"></p>
+  <div class="pairbox"><canvas id="qr" hidden></canvas><video id="cam" hidden playsinline muted></video></div>
+  <label id="codeBox" hidden>Code vom anderen Handy<input id="code" autocomplete="off" spellcheck="false" placeholder="Hier einfügen"></label>
+  <div class="row wrap">
+    <button type="button" class="go" id="pairNext" hidden></button>
+    <button type="button" class="go alt" id="pairShare" hidden>Als Text senden</button>
+    <button type="button" class="plain" id="pairCancel">Abbrechen</button>
+  </div>
+</div></div>
+
+<div class="sheet" id="settings" hidden><div>
+  <h2>Einstellungen</h2>
+  <div class="set"><span>Links/rechts</span><div class="seg" id="setSteer"><button type="button" data-v="keys">Tasten</button><button type="button" data-v="slider">Analoger Regler</button></div></div>
+  <div class="set"><span>Ton</span><div class="seg" id="setSound"><button type="button" data-v="1">An</button><button type="button" data-v="0">Aus</button></div></div>
+  <div class="set"><span>Grafik</span><div class="seg" id="setGfx"><button type="button" data-v="auto">Automatisch</button><button type="button" data-v="2">Hoch</button><button type="button" data-v="0">Sparsam</button></div></div>
+  <p class="note">Tastatur: W/S oder ↑/↓ Schub, A/D oder ←/→ neigen, Leertaste oder Enter Seil, Q oder J Kampfjets, Esc Pause.</p>
+  <div class="row"><button type="button" class="go" data-back>Fertig</button></div>
+</div></div>
+
+<div class="sheet" id="pause" hidden><div>
+  <h2 id="pauseTitle">Pause</h2>
+  <p id="pauseText"></p>
+  <div class="row wrap">
+    <button type="button" class="go" id="resume">Weiter</button>
+    <button type="button" class="go alt" id="toSettings">Einstellungen</button>
+    <button type="button" class="plain" id="quit">Zum Menü</button>
+  </div>
+</div></div>
+
+<div id="turn"><p>Dreh dein Handy quer.</p></div>
+<div id="load"><p>Turbine wird vorgewärmt …</p></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

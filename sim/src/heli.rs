@@ -1,0 +1,406 @@
+//! Hubschrauber: Turbine, Rotor, Auftrieb, Lage, Kufen und Seil.
+use crate::math::*;
+use crate::world::World;
+
+pub const G: f32 = 9.81;
+pub const EMPTY: f32 = 1900.0;
+pub const FUEL_KG: f32 = 400.0;
+pub const PERSON: f32 = 110.0;
+const T_MAX: f32 = 42_000.0;
+const T_IDLE: f32 = 0.16;
+const T_HOVER: f32 = 22_600.0;
+const INERTIA: f32 = 11_000.0;
+pub const ROTOR_R: f32 = 5.2;
+pub const ROTOR_Y: f32 = 1.75;
+pub const SKID_X: f32 = 1.55;
+pub const SKID_Y: f32 = -1.75;
+pub const CABIN: usize = 4;
+pub const NODES: usize = 14;
+pub const ROPE_LONG: f32 = 13.0;
+pub const ROPE_COOP: f32 = 22.0;
+
+/// Trefferpunkte im Rumpfsystem: x (in Blickrichtung), y, Radius.
+const HULL: [(f32, f32, f32); 5] = [
+    (0.7, -0.1, 1.2),
+    (-4.2, 0.5, 0.4),
+    (ROTOR_R, ROTOR_Y, 0.2),
+    (-ROTOR_R, ROTOR_Y, 0.2),
+    (0.0, ROTOR_Y + 0.2, 0.3),
+];
+
+#[derive(Clone, Copy, Default)]
+pub struct Input {
+    pub col: f32,
+    pub cyc: f32,
+    pub aux: f32,
+    pub btn: u32,
+}
+
+pub enum Hit {
+    None,
+    Touch(f32),
+    Crash,
+}
+
+pub struct Heli {
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub th: f32,
+    pub om: f32,
+    pub dir: f32,
+    pub yaw: f32,
+    pub against: f32,
+    pub engine: bool,
+    pub n1: f32,
+    pub n: f32,
+    pub power: f32,
+    pub col: f32,
+    pub thrust: f32,
+    pub fuel: f32,
+    pub health: f32,
+    pub alive: bool,
+    pub ground_t: f32,
+    pub air_t: f32,
+    pub contacts: u32,
+    pub agl: f32,
+    pub hover: f32,
+    pub vrs: f32,
+    pub near_t: f32,
+    pub near_cool: f32,
+    pub cabin: Vec<u8>,
+    // Seil
+    pub rope_out: bool,
+    pub rope_l: f32,
+    pub rope_max: f32,
+    pub p: [(f32, f32); NODES],
+    pub q: [(f32, f32); NODES],
+    pub hook_v: (f32, f32),
+    pub load: (f32, f32),
+    pub hang: Option<usize>,
+    pub swing: f32,
+}
+
+impl Heli {
+    pub fn new(x: f32, y: f32) -> Heli {
+        let y = y - SKID_Y;
+        Heli {
+            x,
+            y,
+            vx: 0.0,
+            vy: 0.0,
+            th: 0.0,
+            om: 0.0,
+            dir: 1.0,
+            yaw: 1.0,
+            against: 0.0,
+            engine: false,
+            n1: 0.0,
+            n: 0.0,
+            power: 0.0,
+            col: 0.0,
+            thrust: 0.0,
+            fuel: 1.0,
+            health: 1.0,
+            alive: true,
+            ground_t: 1.0,
+            air_t: 0.0,
+            contacts: 2,
+            agl: 0.0,
+            hover: 0.5,
+            vrs: 0.0,
+            near_t: 0.0,
+            near_cool: 2.0,
+            cabin: vec![],
+            rope_out: false,
+            rope_l: 0.0,
+            rope_max: ROPE_LONG,
+            p: [(x, y - 1.3); NODES],
+            q: [(x, y - 1.3); NODES],
+            hook_v: (0.0, 0.0),
+            load: (0.0, 0.0),
+            hang: None,
+            swing: 0.0,
+        }
+    }
+    pub fn to_world(&self, bx: f32, by: f32) -> (f32, f32) {
+        let (s, c) = self.th.sin_cos();
+        (self.x + bx * c + by * s, self.y - bx * s + by * c)
+    }
+    pub fn attach(&self) -> (f32, f32) {
+        self.to_world(0.0, -1.2)
+    }
+    pub fn hook(&self) -> (f32, f32) {
+        self.p[NODES - 1]
+    }
+    pub fn landed(&self) -> bool {
+        self.contacts == 2 && len(self.vx, self.vy) < 0.6
+    }
+    pub fn mass(&self) -> f32 {
+        EMPTY + self.fuel * FUEL_KG + self.cabin.len() as f32 * PERSON
+    }
+
+    pub fn step(&mut self, w: &World, inp: Input, t: f32, dt: f32, endless_fuel: bool) -> Hit {
+        let rho = w.density(self.y);
+        // Pitch folgt dem Hebel mit kleiner Verzögerung
+        self.col = approach(self.col, clamp(inp.col, 0.0, 1.0), 2.2 * dt);
+        if inp.col > 0.04 && self.fuel > 0.0 {
+            self.engine = true;
+        }
+        if self.fuel <= 0.0 {
+            self.engine = false;
+        }
+
+        // Turbine: läuft träge hoch und erst dann liefert sie Leistung
+        let target = if self.engine { 1.0 } else { 0.0 };
+        self.n1 += (target - self.n1) * dt * if self.engine { 0.5 } else { 0.4 };
+        self.n1 = clamp(self.n1, 0.0, 1.0);
+        let tq = self.thrust / T_HOVER;
+        let trans = 1.0 - 0.28 * smooth(6.0, 22.0, self.vx.abs());
+        let need = 0.25 * rho * self.n.powi(3) + 0.75 * tq.max(0.0).powf(1.5) / rho.sqrt() * trans;
+        let pmax = 1.75 * rho.sqrt() * smooth(0.25, 0.95, self.n1);
+        let want = clamp(need + (1.0 - self.n) * 9.0, 0.0, pmax);
+        self.power += (want - self.power) * (dt / 0.3).min(1.0);
+        self.n += (self.power - need) * 0.36 * dt;
+        if !self.engine {
+            self.n -= self.n * 0.05 * dt;
+        }
+        // Beim Hochlaufen begrenzt der Anlasser das Tempo
+        self.n = clamp(self.n, 0.0, 1.05);
+        if !endless_fuel && self.engine {
+            self.fuel = (self.fuel - self.power.max(0.25) * dt / 280.0).max(0.0);
+        }
+
+        // Auftrieb
+        let (s, c) = self.th.sin_cos();
+        let wind = w.wind_at(self.y, t);
+        let (ax, ay) = (self.vx - wind, self.vy);
+        let v_axial = ax * s + ay * c;
+        self.agl = self.y + SKID_Y - w.surface(self.x, self.y);
+        let ge = 1.0 + 0.16 * (1.0 - clamp(self.agl / 9.0, 0.0, 1.0)).powi(2);
+        let sink = smooth(6.5, 11.0, -v_axial) * (1.0 - smooth(4.0, 11.0, ax.abs()));
+        let in_ring = sink * smooth(0.2, 0.45, self.col);
+        self.vrs += (in_ring - self.vrs) * 3.0 * dt;
+        let trans_lift = 1.0 + 0.1 * smooth(5.0, 16.0, ax.abs());
+        let base = T_MAX * self.n * self.n * rho * ge * trans_lift * clamp(1.0 - 0.028 * v_axial, 0.3, 1.3)
+            * (1.0 - 0.22 * self.vrs);
+        self.thrust = base * (T_IDLE + (1.0 - T_IDLE) * self.col);
+        let m = self.mass();
+        let full = T_MAX * rho * ge * trans_lift;
+        self.hover = clamp(((m * G - self.load.1) / full / c.max(0.5) - T_IDLE) / (1.0 - T_IDLE), 0.0, 1.0);
+
+        let spd = len(ax, ay);
+        let drag = 0.06 * m / 2300.0 + 0.0042 * spd * rho;
+        let mut fx = self.thrust * s - drag * 2300.0 * ax + self.load.0;
+        let mut fy = self.thrust * c - drag * 2300.0 * ay * 1.3 + self.load.1 - m * G;
+
+        // Lage: der Knüppel gibt den Neigungswinkel vor
+        let auth = smooth(0.35, 0.9, self.n);
+        let want = clamp(inp.cyc, -1.0, 1.0) * 0.46;
+        let air = if self.contacts > 0 { 0.35 } else { 1.0 };
+        let mut tq_b = ((want * air - self.th) * 15.0 * auth - self.om * (6.4 * auth + 0.6)) * INERTIA;
+        tq_b += self.vrs * (t * 17.0).sin() * 1.6 * INERTIA;
+
+        // Blickrichtung
+        if inp.cyc * self.dir < -0.15 {
+            self.against += dt;
+        } else {
+            self.against = 0.0;
+        }
+        if self.contacts == 0 && (self.vx * self.dir < -5.0 || (self.against > 0.55 && self.vx * self.dir < 1.5)) {
+            self.dir = -self.dir;
+            self.against = 0.0;
+        }
+        self.yaw = approach(self.yaw, self.dir, 2.6 * dt);
+
+        // Kufen
+        let mut hit = Hit::None;
+        self.contacts = 0;
+        for side in [-SKID_X, SKID_X] {
+            let (px, py) = self.to_world(side, SKID_Y);
+            let (rx, ry) = (px - self.x, py - self.y);
+            let (vx, vy) = (self.vx + self.om * ry, self.vy - self.om * rx);
+            let mut top = f32::MIN;
+            let mut nrm = (0.0, 1.0);
+            let g = w.ground(px);
+            if py < g {
+                top = g;
+                let sl = w.slope(px);
+                let l = (1.0 + sl * sl).sqrt();
+                nrm = (-sl / l, 1.0 / l);
+            }
+            for b in &w.solids {
+                let (x0, _, x1, y1) = b.b();
+                if px > x0 && px < x1 && py < y1 && py > y1 - 1.1 && y1 > top {
+                    top = y1;
+                    nrm = (0.0, 1.0);
+                }
+            }
+            if top == f32::MIN {
+                continue;
+            }
+            self.contacts += 1;
+            let vn = vx * nrm.0 + vy * nrm.1;
+            let vt = vx * nrm.1 - vy * nrm.0;
+            if self.air_t > 0.25 {
+                if vn < -4.6 || vt.abs() > 9.0 || self.th.abs() > 0.5 {
+                    return Hit::Crash;
+                }
+                hit = Hit::Touch(-vn);
+            }
+            let pen = ((top - py) * nrm.1).min(0.5);
+            let fnn = (pen * 150_000.0 - vn * 13_000.0).max(0.0);
+            let ft = -clamp(vt * 6_000.0, -0.8 * fnn, 0.8 * fnn);
+            let (cx, cy) = (nrm.0 * fnn + nrm.1 * ft, nrm.1 * fnn - nrm.0 * ft);
+            fx += cx;
+            fy += cy;
+            // positives Drehmoment = nach rechts kippen
+            tq_b -= (rx * cy - ry * cx) * 0.8;
+        }
+        if self.contacts > 0 {
+            self.air_t = 0.0;
+            self.ground_t += dt;
+            if self.th.abs() > 0.75 {
+                return Hit::Crash;
+            }
+        } else {
+            self.air_t += dt;
+            self.ground_t = 0.0;
+        }
+
+        self.vx += fx / m * dt;
+        self.vy += fy / m * dt;
+        self.om += tq_b / INERTIA * dt;
+        self.x += self.vx * dt;
+        self.y += self.vy * dt;
+        self.th += self.om * dt;
+
+        // Weiche Weltgrenzen
+        if self.x < w.x0 + 8.0 && w.mission != crate::world::M_TUNNEL {
+            self.vx += (w.x0 + 8.0 - self.x) * dt * 6.0;
+        }
+        if self.x > w.x1 - 8.0 {
+            self.vx -= (self.x - w.x1 + 8.0) * dt * 6.0;
+        }
+        if self.y > w.top {
+            self.vy -= (self.y - w.top) * dt * 3.0;
+        }
+
+        // Rumpf und Rotor
+        let mut near = f32::MAX;
+        for (i, (bx, by, r)) in HULL.iter().enumerate() {
+            let k = if i < 2 { self.yaw } else { 1.0 };
+            let (px, py) = self.to_world(bx * k, *by);
+            let d = w.clearance(px, py) - r;
+            if d <= 0.0 {
+                return Hit::Crash;
+            }
+            near = near.min(d);
+        }
+        let quick = len(self.vx, self.vy) > 7.0;
+        self.near_cool -= dt;
+        if near < 1.7 && quick && self.near_cool <= 0.0 {
+            self.near_t = 0.5;
+        }
+        hit
+    }
+
+    /// Verlet-Seil mit Haken; gibt die Last an den Hubschrauber zurück.
+    pub fn rope(&mut self, w: &World, t: f32, dt: f32, rate: f32) {
+        let goal = if self.rope_out { self.rope_max } else { 0.0 };
+        self.rope_l = approach(self.rope_l, goal, rate * dt);
+        let a = self.attach();
+        if self.rope_l < 0.5 {
+            for i in 0..NODES {
+                self.p[i] = a;
+                self.q[i] = (a.0 - self.vx * dt, a.1 - self.vy * dt);
+            }
+            self.hook_v = (self.vx, self.vy);
+            self.load = (0.0, 0.0);
+            return;
+        }
+        let body = if self.hang.is_some() { 1.9 } else { 0.25 };
+        let wind = w.wind_at(a.1, t);
+        for i in 1..NODES {
+            let last = i == NODES - 1;
+            let (px, py) = self.p[i];
+            let k = if last { 0.45 } else { 0.9 };
+            let vx = (px - self.q[i].0) / dt;
+            let vy = (py - self.q[i].1) / dt;
+            let mut ax = (wind - vx) * k * 0.5;
+            let ay = -G - vy * k * 0.3;
+            if last {
+                ax += self.swing * 6.0;
+            }
+            self.q[i] = self.p[i];
+            self.p[i] = (px + vx * dt + ax * dt * dt, py + vy * dt + ay * dt * dt);
+        }
+        let seg = self.rope_l / (NODES - 1) as f32;
+        let hook_w = if self.hang.is_some() { 0.05 } else { 0.15 };
+        for _ in 0..22 {
+            self.p[0] = a;
+            for i in 0..NODES - 1 {
+                let (p, q) = (self.p[i], self.p[i + 1]);
+                let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+                let d = len(dx, dy).max(1e-4);
+                if d <= seg {
+                    continue;
+                }
+                let w0 = if i == 0 { 0.0 } else { 1.0 };
+                let w1 = if i + 1 == NODES - 1 { hook_w } else { 1.0 };
+                let e = (d - seg) / d / (w0 + w1);
+                self.p[i] = (p.0 + dx * e * w0, p.1 + dy * e * w0);
+                self.p[i + 1] = (q.0 - dx * e * w1, q.1 - dy * e * w1);
+            }
+        }
+        for i in 1..NODES {
+            let r = if i == NODES - 1 { body } else { 0.05 };
+            let (mut x, mut y) = self.p[i];
+            let mut touch = false;
+            let g = w.ground(x) + r;
+            if y < g {
+                y = g;
+                touch = true;
+            }
+            if w.mission == crate::world::M_TUNNEL {
+                y = y.min(w.ceiling(x) - 0.05);
+            }
+            for b in &w.solids {
+                let (x0, y0, x1, y1) = b.b();
+                if x > x0 && x < x1 && y > y0 && y < y1 + r {
+                    let up = y1 + r - y;
+                    let l = x - x0;
+                    let rr = x1 - x;
+                    if up <= l && up <= rr {
+                        y = y1 + r;
+                    } else if l < rr {
+                        x = x0;
+                    } else {
+                        x = x1;
+                    }
+                    touch = true;
+                }
+            }
+            if touch {
+                // Reibung
+                self.q[i].0 = lerp(self.q[i].0, x, 0.35);
+                self.q[i].1 = lerp(self.q[i].1, y, 0.35);
+            }
+            self.p[i] = (x, y);
+        }
+        let h = self.hook();
+        let v = ((h.0 - self.q[NODES - 1].0) / dt, (h.1 - self.q[NODES - 1].1) / dt);
+        let acc = ((v.0 - self.hook_v.0) / dt, (v.1 - self.hook_v.1) / dt);
+        self.hook_v = (lerp(self.hook_v.0, v.0, 0.6), lerp(self.hook_v.1, v.1, 0.6));
+        let taut = len(h.0 - a.0, h.1 - a.1) > self.rope_l * 0.96;
+        let ml = if self.hang.is_some() { 180.0 } else { 30.0 };
+        let (lx, ly) = if taut {
+            (clamp(-ml * acc.0, -2500.0, 2500.0), clamp(-ml * (G + acc.1), -5000.0, 0.0))
+        } else {
+            (0.0, 0.0)
+        };
+        self.load.0 += (lx - self.load.0) * 0.12;
+        self.load.1 += (ly - self.load.1) * 0.12;
+    }
+}
