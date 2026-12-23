@@ -129,11 +129,12 @@ const BODY: Record<Ground, string> = {
     // Schnee oberhalb der Schneegrenze, zuerst in flachen Mulden und in den Rinnen
     float sn = smoothstep(105.0, 150.0, alt + (0.3 - steep) * 60.0 + flow * 25.0) * smoothstep(0.52, 0.3, mix(steep, 1.0 - gN.y, 0.6));
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.83, 0.87, 0.93), sn);
-    // Ufer: Kies und nasser Sand
+    // Ufer: heller Kalkkies wie der Seegrund im Wasser, knapp über der Wasserlinie nass und dunkel
     float shore = 1.0 - smoothstep(8.25, 9.9, vW.y + n1.r * 1.5);
-    vec3 gravel = mix(vec3(0.19, 0.175, 0.15), vec3(0.34, 0.32, 0.28), d2.b) * (0.6 + 0.4 * smoothstep(7.9, 8.6, vW.y));
-    diffuseColor.rgb = mix(diffuseColor.rgb, gravel, shore);
-    rough_ = mix(0.93, 0.6, sn); mbk *= 1.0 - 0.7 * sn; ${WX('0.8')}`,
+    vec3 gravel = mix(vec3(0.40, 0.38, 0.32), vec3(0.66, 0.64, 0.57), d2.b) * (0.8 + 0.3 * d2.a);
+    float wetB = (1.0 - smoothstep(8.03, 8.45, vW.y + d2.r * 0.12)) * shore;
+    diffuseColor.rgb = mix(diffuseColor.rgb, gravel * mix(1.0, 0.55, wetB), shore);
+    rough_ = mix(mix(0.93, 0.6, sn), 0.25, wetB); mbk *= 1.0 - 0.7 * sn; ${WX('0.8')}`,
   street: `
     diffuseColor.rgb = vec3(0.075, 0.078, 0.085) * (0.7 + 0.6 * n2.r) + n1.g * 0.02;
     float side = smoothstep(-6.0, -6.4, vW.z) - smoothstep(-20.0, -20.4, vW.z);

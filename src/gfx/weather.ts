@@ -77,6 +77,8 @@ export class Weather {
   forecast: Forecast = 'auto';
   onThunder: (vol: number, delay: number) => void = () => {};
   private rain = new Precip(3200); private snow = new Precip(2600);
+  /** Regen und Schnee: sollen sich nicht im See spiegeln, der Blitz schon */
+  get drops(): THREE.Object3D[] { return [this.rain.mesh, this.snow.mesh]; }
   private bolt: THREE.Mesh; private boltT = 0; private next = 4;
   private mission = 0; private seed = 0; private stage = 1; private fresh0 = true;
   private baked = [-1, -1, -1]; private bakeT = 0; private drift = new THREE.Vector2();

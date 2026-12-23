@@ -101,6 +101,7 @@ export class View {
     const { sim, scene } = this, m = sim.cur[H.mission], mode = sim.cur[H.mode];
     if (this.level) { scene.remove(this.level.group); this.level.dispose(); }
     this.level = new Level(sim);
+    if (this.level.lake) this.level.lake.backdrop = [this.sky.mesh];
     scene.add(this.level.group);
     this.weather.start(m, sim.cur[H.seed], sim.cur[H.stage]);
     if (this.mission !== m) {
@@ -315,7 +316,7 @@ export class View {
       if (y > this.cam.position.y - this.zoom * 0.6) fx.add({ x, y: y + 0.1, z: Math.random() * 6 - 3, vx: Math.random() * 2 - 1, vy: 1.6 + Math.random() * 1.4, life: 0.22, size: 0.3, grow: 1.6, color: 0xcfd8e0, alpha: 0.35, g: 9 });
     }
     fx.update(dt, wind);
-    this.level!.lake?.render(this.renderer, this.scene, this.cam, [this.fx.points, this.flakes.points, this.weather.group, this.shots], this.quality);
+    this.level!.lake?.render(this.renderer, this.scene, this.cam, [this.fx.points, this.flakes.points, ...this.weather.drops, this.shots], this.quality);
     this.renderer.render(this.scene, this.cam);
     this.adapt(dt);
   }
