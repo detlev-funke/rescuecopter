@@ -69,3 +69,31 @@ export function erosion(x: number, y: number, s = 0, oct = 6) {
   }
   return h / norm;
 }
+
+// Schnelle Fassungen für das Gelände: gleiche Werte wie noise2, fbm2 und erosion, aber ohne Zwischenobjekte.
+// Der Levelaufbau ruft sie einige hunderttausend Mal.
+/** wie noise2 ohne Kachelung */
+export function noiseQ(x: number, y: number, s = 0) {
+  const xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi, u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+  const a = hash(xi, yi, s), b = hash(xi + 1, yi, s), c = hash(xi, yi + 1, s), d = hash(xi + 1, yi + 1, s);
+  return a + (b - a) * u + (c + (d - c) * u - a - (b - a) * u) * v;
+}
+/** wie fbm2 */
+export function fbmQ(x: number, y: number, s = 0, oct = 4) {
+  let a = 0.5, r = 0;
+  for (let i = 0; i < oct; i++) { r += a * noiseQ(x, y, s + i); x *= 2.03; y *= 2.03; a *= 0.5; }
+  return r / (1 - Math.pow(0.5, oct));
+}
+/** wie erosion */
+export function erosionQ(x: number, y: number, s = 0, oct = 6) {
+  let a = 0.5, h = 0, dx = 0, dy = 0, norm = 0;
+  for (let i = 0; i < oct; i++) {
+    const xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi;
+    const u = fx * fx * fx * (fx * (fx * 6 - 15) + 10), v = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
+    const p = hash(xi, yi, s + i), k1 = hash(xi + 1, yi, s + i) - p, k2 = hash(xi, yi + 1, s + i) - p, k4 = hash(xi + 1, yi + 1, s + i) - p - k1 - k2;
+    dx += 30 * fx * fx * (fx * (fx - 2) + 1) * (k1 + k4 * v); dy += 30 * fy * fy * (fy * (fy - 2) + 1) * (k2 + k4 * u);
+    h += (a * (p + k1 * u + k2 * v + k4 * u * v)) / (1 + dx * dx + dy * dy); norm += a; a *= 0.5;
+    const t = 1.6 * x - 1.2 * y; y = 1.2 * x + 1.6 * y; x = t;
+  }
+  return h / norm;
+}
