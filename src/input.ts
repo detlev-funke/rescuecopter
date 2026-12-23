@@ -5,8 +5,8 @@ export type Steer = 'keys' | 'slider';
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 
 const KEYS = [
-  { up: ['KeyW'], down: ['KeyS'], left: ['KeyA'], right: ['KeyD'], act: ['Space', 'KeyE'], jets: ['KeyQ'] },
-  { up: ['ArrowUp'], down: ['ArrowDown'], left: ['ArrowLeft'], right: ['ArrowRight'], act: ['Enter', 'ShiftRight'], jets: ['KeyJ', 'KeyP'] },
+  { up: ['KeyW'], down: ['KeyS'], left: ['KeyA'], right: ['KeyD'], act: ['Space', 'KeyE'], jets: ['KeyQ'], light: ['KeyL'] },
+  { up: ['ArrowUp'], down: ['ArrowDown'], left: ['ArrowLeft'], right: ['ArrowRight'], act: ['Enter', 'ShiftRight'], jets: ['KeyJ', 'KeyP'], light: ['KeyK'] },
 ];
 const held = new Set<string>();
 const typed = new Set<string>();
@@ -24,6 +24,7 @@ const ICON = {
   left: svg('<path d="M15 4 7 12l8 8"/>'), right: svg('<path d="m9 4 8 8-8 8"/>'),
   rope: svg('<path d="M12 2v11"/><circle cx="12" cy="17" r="4"/>'), jets: svg('<path d="M3 13l18-7-6 8 2 6-5-4-4 3v-4z"/>'),
   jump: svg('<path d="M12 20V5"/><path d="m6 11 6-6 6 6"/>'),
+  light: svg('<path d="M9 2h6v4l2 4H7l2-4z"/><path d="M8 13 5 21M12 13v8M16 13l3 8"/>'),
 };
 
 /** Bedienfeld eines Spielers: Touch-Flächen plus Tastatur. */
@@ -36,6 +37,7 @@ export class Controls {
   private knob: HTMLElement | null = null;
   private ropeBtn: HTMLElement | null = null;
   private jetBtn: HTMLElement | null = null;
+  private lightBtn: HTMLElement;
   private arrows: HTMLElement[] = [];
 
   constructor(private role: Role, private steer: Steer, private keys: number[], half: '' | 'left' | 'right', jets: boolean) {
@@ -48,6 +50,7 @@ export class Controls {
     acts.className = 'acts';
     if (role === 'pilot') this.ropeBtn = this.button(acts, 'rope', 'Seil', BTN.rope);
     if (role === 'runner') this.button(acts, 'jump', 'Sprung', BTN.jump);
+    this.lightBtn = this.button(acts, 'light', 'Licht', BTN.light);
     if (jets && role !== 'runner') this.jetBtn = this.button(acts, 'jets', 'Jets', BTN.jets);
     this.el.append(acts);
   }
@@ -124,7 +127,8 @@ export class Controls {
       const bit = this.role === 'runner' ? BTN.jump : this.role === 'winch' ? 0 : BTN.rope;
       if (any(k.act, held) || any(k.act, typed)) btn |= bit;
       if (any(k.jets, held) || any(k.jets, typed)) btn |= BTN.jets;
-      for (const c of [...k.act, ...k.jets]) typed.delete(c);
+      if (any(k.light, held) || any(k.light, typed)) btn |= BTN.light;
+      for (const c of [...k.act, ...k.jets, ...k.light]) typed.delete(c);
     }
     this.latch = 0;
     r.col = Math.round(this.col * 255); r.cyc = Math.round(cyc * 100); r.aux = Math.round(aux * 100); r.btn = btn;
@@ -132,7 +136,8 @@ export class Controls {
     if (this.knob) this.knob.style.transform = `translateX(${cyc * 62}px)`;
     return r;
   }
-  draw(hover: number, ropeOut: boolean, jetsLeft: number) {
+  draw(hover: number, ropeOut: boolean, jetsLeft: number, light: boolean) {
+    this.lightBtn.classList.toggle('out', light);
     if (this.thumb && this.lever) {
       const h = this.lever.clientHeight;
       const v = this.role === 'winch' ? 0.5 - this.aux * 0.45 : this.col;

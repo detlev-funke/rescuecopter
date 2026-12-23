@@ -49,7 +49,7 @@ export class Sky {
           if (uMoon > 0.5) {
             vec2 m = (d.xy - uSunTrue.xy) * 60.0;
             float mare = smoothstep(0.45, 0.62, texture2D(uNoise, m * 0.11 + 0.37).r);
-            c = mix(c, uDisc * (0.55 + 0.45 * sqrt(max(1.0 - dot(m, m) * 0.5, 0.0))) * (1.0 - 0.3 * mare), disc);
+            c = mix(c, max(c, uDisc * (0.55 + 0.45 * sqrt(max(1.0 - dot(m, m) * 0.5, 0.0))) * (1.0 - 0.3 * mare)), disc);
             c += uDisc * 0.05 * exp(-(1.0 - mt) * 900.0);
           } else {
             c += uDisc * (disc * 6.0 + exp(-(1.0 - mt) * 9000.0) * 0.9 + exp(-(1.0 - mt) * 1200.0) * 0.22);
@@ -141,4 +141,6 @@ export const MOODS: Mood[] = [
   { zen: 0x141a20, hor: 0x08090a, sun: 0x9fb4d0, sunDir: [-0.3, 0.6, 0.9], sunI: 1.5, skySun: [0, 80], glow: 0, hemiSky: 0x8a97a4, hemiGround: 0x5a4030, hemiI: 1.1, envI: 0.3, fog: [300, 0.0008], cloudTint: 0x000000, stars: 0, exposure: 1.0, lit: 0.1 },
   // Kommando bei Mondlicht
   { zen: 0x050c20, hor: 0x2c4460, sun: 0xb8d0ff, sunDir: [0.5, 0.6, 0.6], sunI: 3.0, skySun: [12, 30], glow: 0.35, moon: true, hemiSky: 0x5c82bd, hemiGround: 0x4a4036, hemiI: 1.0, envI: 0.9, fog: [4, 0.0042], cloudTint: 0x6f86ad, stars: 1, exposure: 1.15, lit: 0.5 },
+  // Nachtsuche: Mond hinter Wolken, das Tal darunter fast schwarz, damit der Scheinwerfer zählt
+  { zen: 0x040816, hor: 0x1d3040, sun: 0xa9c4e8, sunDir: [-0.45, 0.62, 0.35], sunI: 1.15, skySun: [-14, 26], glow: 0.3, moon: true, hemiSky: 0x3f618c, hemiGround: 0x20261f, hemiI: 0.78, envI: 0.6, fog: [10, 0.0024], cloudTint: 0x6d86a6, stars: 0.8, exposure: 1.12, lit: 0.6 },
 ];

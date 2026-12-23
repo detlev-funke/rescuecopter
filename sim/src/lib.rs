@@ -1,12 +1,16 @@
 //! Rescuecopter-Simulation. Läuft als WASM-Modul mit festem 60-Hz-Takt.
 //! JavaScript liest den Zustand aus einem flachen f32-Puffer (Aufbau: src/sim.ts).
+pub mod damage;
+pub mod drama;
 pub mod game;
 pub mod heli;
 pub mod math;
+pub mod search;
 pub mod world;
 
 use game::*;
 use heli::*;
+use search::MAX_CLUES;
 use std::ptr::addr_of_mut;
 
 pub const O_HELI: usize = 64;
@@ -30,6 +34,9 @@ static mut GAME: Option<Game> = None;
 static mut OUT: [f32; OUT_LEN] = [0.0; OUT_LEN];
 static mut SOLIDS: [f32; MAX_SOLIDS * SOLID_STRIDE] = [0.0; MAX_SOLIDS * SOLID_STRIDE];
 static mut PADS: [f32; 32] = [0.0; 32];
+/// Spuren der Nachtsuche: Art (0 = leer), x, y, entdeckt, Zeit seitdem, Person oder -1, Richtung, Anteil der Blickzeit
+pub const CLUE_STRIDE: usize = 8;
+static mut CLUES: [f32; MAX_CLUES * CLUE_STRIDE] = [0.0; MAX_CLUES * CLUE_STRIDE];
 
 // WASM ist hier einfädig; es gibt immer nur einen Zugriff gleichzeitig.
 fn game() -> &'static mut Game {
@@ -54,6 +61,15 @@ pub extern "C" fn pads_ptr() -> *const f32 {
     addr_of_mut!(PADS) as *const f32
 }
 #[no_mangle]
+pub extern "C" fn clues_ptr() -> *const f32 {
+    addr_of_mut!(CLUES) as *const f32
+}
+/// Wie weit reicht ein Lichtstrahl von (x, y) in Richtung a? Für Schatten und Länge des Scheinwerferkegels.
+#[no_mangle]
+pub extern "C" fn ray(x: f32, y: f32, a: f32, max: f32) -> f32 {
+    game().w.ray(x, y, a, max)
+}
+#[no_mangle]
 pub extern "C" fn ground(x: f32) -> f32 {
     game().w.ground(x)
 }
@@ -76,7 +92,9 @@ pub extern "C" fn step(c0: i32, s0: i32, a0: i32, b0: u32, c1: i32, s1: i32, a1:
 /// Prüfsumme des Zustands, um Abweichungen zwischen Koop-Geräten zu bemerken.
 #[no_mangle]
 pub extern "C" fn checksum() -> u32 {
-    let g = game();
+    digest(game())
+}
+pub fn digest(g: &Game) -> u32 {
     let mut h: u32 = 2166136261;
     let mut mix = |v: f32| h = (h ^ v.to_bits()).wrapping_mul(16777619);
     for c in &g.h {
@@ -84,12 +102,23 @@ pub extern "C" fn checksum() -> u32 {
         mix(c.y);
         mix(c.th);
         mix(c.fuel);
+        for v in [c.health, c.dmg.blade, c.dmg.tail, c.dmg.engine, c.dmg.skid[0], c.dmg.skid[1], c.dmg.fire, c.yaw] {
+            mix(v);
+        }
     }
     for p in &g.people {
         mix(p.x);
         mix(p.y);
     }
     mix(g.score);
+    mix(g.dr.left);
+    mix(g.dr.clock);
+    for l in &g.lamps {
+        mix(l.a);
+        mix(l.on as u32 as f32);
+    }
+    mix(g.s.clock);
+    mix(g.s.heat);
     h
 }
 
@@ -133,8 +162,20 @@ fn write() {
         g.storm.max(0.0),
         g.w.top.min(1.0e9),
         (g.seed % 65536) as f32,
+        g.s.found as f32,
+        g.s.clock.max(0.0),
+        g.s.heat,
+        g.s.front,
     ];
     o[..head.len()].copy_from_slice(&head);
+    // Dramaturgie: wer hat eine Frist, wie viel Zeit bleibt, was ist passiert, Zielzeit und Ziele
+    let d = &g.dr;
+    let who = match d.win {
+        drama::W_NONE => -1.0,
+        drama::W_HOME => -2.0,
+        _ => d.who as f32,
+    };
+    o[44..50].copy_from_slice(&[who, d.left, d.max, d.event() as f32, d.par, d.goals() as f32]);
     for (i, h) in g.h.iter().enumerate() {
         let v = [
             h.x,
@@ -163,9 +204,14 @@ fn write() {
             h.rope_out as u32 as f32,
             h.dir,
             h.contacts as f32,
+            h.dmg.pack(h.health),
+            h.dmg.flags(),
+            h.dmg.fire,
         ];
         let b = O_HELI + i * HELI_STRIDE;
         o[b..b + v.len()].copy_from_slice(&v);
+        o[b + 29] = (g.lamps[i].on && h.alive) as u32 as f32;
+        o[b + 30] = g.lamps[i].a;
         for (j, p) in h.p.iter().enumerate() {
             let b = O_ROPE + (i * NODES + j) * 2;
             o[b] = p.0;
@@ -201,6 +247,13 @@ fn write() {
         let moving = (k.mv[2] != 0.0) as u32 as f32;
         s[b..b + SOLID_STRIDE]
             .copy_from_slice(&[k.kind as f32, k.x0, k.y0, k.x1, k.y1, k.seed, moving, k.off.0, k.off.1, 0.0]);
+    }
+    let c = unsafe { &mut *addr_of_mut!(CLUES) };
+    for i in 0..MAX_CLUES {
+        let v = g.s.clues.get(i).map_or([0.0; CLUE_STRIDE], |k| {
+            [k.kind as f32, k.x, k.y, k.st as f32, k.t, k.who as f32, k.dir, k.seen]
+        });
+        c[i * CLUE_STRIDE..(i + 1) * CLUE_STRIDE].copy_from_slice(&v);
     }
     let q = unsafe { &mut *addr_of_mut!(PADS) };
     for (i, p) in g.w.pads.iter().take(8).enumerate() {

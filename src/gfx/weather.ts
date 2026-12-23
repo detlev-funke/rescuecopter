@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { shared } from './atmosphere';
+import { LAMP, lampU } from './searchlight';
 import { MOODS, skySun, type Sky } from './sky';
 
 export type Forecast = 'auto' | 'clear' | 'cloudy' | 'rain' | 'storm' | 'fog';
@@ -17,6 +18,7 @@ const CLIMATE = [
   { seq: [CLEAR, FAIR, CLOUDY, RAIN, STORM], day: 1, cold: true, mist: 0.2 },
   { seq: [CLEAR], day: 0.2, cold: false, mist: 0 },
   { seq: [CLEAR, FAIR, DUST, CLOUDY, STORM], day: 0.16, cold: false, mist: 0 },
+  { seq: [FAIR, CLOUDY, CLOUDY, RAIN, STORM], day: 0.2, cold: false, mist: 0.55 },
 ];
 
 const hash = (a: number, b: number) => { let h = Math.imul(a | 0, 374761393) ^ Math.imul(b | 0, 668265263); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
@@ -27,7 +29,7 @@ class Precip {
   readonly mesh: THREE.Mesh;
   readonly u = {
     uBox: { value: new THREE.Vector3(190, 110, 96) }, uCen: { value: new THREE.Vector3() }, uOff: { value: new THREE.Vector2() }, uVel: { value: new THREE.Vector2() },
-    uSz: { value: new THREE.Vector2(0.06, 0.05) }, uTurb: { value: 0 }, uT: shared.uTime, uCol: { value: new THREE.Color() }, uA: { value: 0.4 }, uRound: { value: 0 },
+    uSz: { value: new THREE.Vector2(0.06, 0.05) }, uTurb: { value: 0 }, uT: shared.uTime, uCol: { value: new THREE.Color() }, uA: { value: 0.4 }, uRound: { value: 0 }, ...lampU,
   };
   constructor(private n: number) {
     const p = new Float32Array(n * 12), c = new Float32Array(n * 8), ix: number[] = [];
@@ -40,7 +42,8 @@ class Precip {
     g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setAttribute('aC', new THREE.BufferAttribute(c, 2)); g.setIndex(ix);
     this.mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: this.u,
-      vertexShader: /* glsl */`attribute vec2 aC; uniform vec3 uBox, uCen; uniform vec2 uOff, uVel, uSz; uniform float uTurb, uT; varying vec2 vC; varying float vA;
+      vertexShader: /* glsl */`attribute vec2 aC; uniform vec3 uBox, uCen; uniform vec2 uOff, uVel, uSz; uniform float uTurb, uT; varying vec2 vC; varying float vA, vL;
+        ${LAMP}
         void main(){
           vec3 s = position; float sp = 0.7 + 0.6 * fract(s.z * 13.7 + s.x * 7.1);
           vec3 q = s * uBox; q.xy += uOff * sp;
@@ -49,11 +52,11 @@ class Precip {
           vec2 v = uVel * sp; float l = length(v), L = l * uSz.y + uSz.x; vec2 n = v / (l + 1e-4), sd = vec2(-n.y, n.x);
           q.xy += n * aC.y * L * 0.5 + sd * aC.x * uSz.x * 0.5;
           vec4 m = viewMatrix * vec4(q, 1.0); gl_Position = projectionMatrix * m;
-          vC = aC; vA = smoothstep(3.0, 14.0, -m.z) * (0.55 + 0.45 * fract(s.y * 57.0));
+          vL = lampLight(q); vC = aC; vA = smoothstep(3.0, 14.0, -m.z) * (0.55 + 0.45 * fract(s.y * 57.0));
         }`,
-      fragmentShader: /* glsl */`uniform vec3 uCol; uniform float uA, uRound; varying vec2 vC; varying float vA;
+      fragmentShader: /* glsl */`uniform vec3 uCol; uniform float uA, uRound; varying vec2 vC; varying float vA, vL;
         void main(){ float a = mix((1.0 - abs(vC.x)) * (1.0 - vC.y * vC.y), smoothstep(1.0, 0.25, length(vC)), uRound);
-          gl_FragColor = vec4(uCol, uA * a * vA);
+          gl_FragColor = vec4(uCol + vec3(1.0, 0.94, 0.82) * vL, min(uA * a * vA * (1.0 + 1.5 * vL), 1.0));
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }`,
@@ -85,6 +88,8 @@ export class Weather {
   wet = 0; fresh = 0;
   flash = 0;
   forecast: Forecast = 'auto';
+  /** Sturmfront der Nachtsuche 0..1: Sie zieht mit der Uhr der Mission auf */
+  front = 0;
   onThunder: (vol: number, delay: number) => void = () => {};
   private rain = new Precip(3200); private snow = new Precip(2600);
   /** Regen und Schnee: sollen sich nicht im See spiegeln, der Blitz schon */
@@ -116,7 +121,7 @@ export class Weather {
   /** Lage zur Spielzeit t: alle 80 Sekunden zieht die nächste Front auf */
   private target(t: number): Pattern {
     if (this.forecast !== 'auto' && this.mission !== 3) return this.cold && this.forecast === 'storm' ? [1, 1, 0.9, 0.2, 0.8] : FORCED[this.forecast];
-    const cl = CLIMATE[this.mission], base = Math.min(3.3, 0.4 + (this.stage - 1) * 0.62);
+    const cl = CLIMATE[this.mission], base = Math.min(3.3, 0.4 + (this.stage - 1) * (this.mission === 5 ? 0.3 : 0.62)) + this.front * 2.6;
     const at = (i: number): Pattern => {
       const k = Math.min(cl.seq.length - 1, Math.max(0, Math.round(base + (hash(this.seed, i) - 0.5) * 2.2)));
       return k < 2 && hash(this.seed + 17, i) < cl.mist ? MIST : cl.seq[k];

@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import { C, Ev, H, HELI_STRIDE, Kind, Mission, Mode, NODES, O_EV, O_GUNS, O_HELI, O_JETS, O_PEOPLE, O_ROPE, O_SHOTS, PEOPLE_STRIDE, Phase, St, type Sim } from '../sim';
+import { C, Ev, Flag, H, HELI_STRIDE, Kind, Mission, Mode, NODES, Part, partOf, O_EV, O_GUNS, O_HELI, O_JETS, O_PEOPLE, O_ROPE, O_SHOTS, PEOPLE_STRIDE, Phase, St, Trouble, type Sim } from '../sim';
 import { Flakes, Particles } from './particles';
-import { glow, glowTexture, Helicopter, LIVERIES, SKID_X, SKID_Y } from './helicopter';
+import { glow, glowTexture, Helicopter, LEG, LIVERIES, SKID_X, SKID_Y, type Parts } from './helicopter';
+import { Debris, Survivors } from './damage';
 import { Level } from './level';
 import { initShared, plain, shared } from './materials';
 import { Sky } from './sky';
@@ -11,6 +12,7 @@ import { AutoTier, Governor } from './governor';
 import { Meter } from './meter';
 import { assignDepth, SunShadow } from './shadow';
 import { pixelRatio, setTier, tier } from './tier';
+import { clearLamps, Searchlight } from './searchlight';
 
 export type Focus = 'heli0' | 'heli1' | 'runner' | 'both';
 const MT = new THREE.Matrix4();
@@ -28,8 +30,12 @@ export class View {
   private fx = new Particles();
   private flakes = new Flakes();
   private crowd = new Crowd();
+  private debris = new Debris();
+  private crew = new Survivors();
+  private parts: Parts[] = []; private clock = 0;
   private level: Level | null = null;
   private helis: Helicopter[] = [];
+  private lamps: Searchlight[] = [];
   private ropes: THREE.Mesh[] = [];
   private hooks: THREE.Group[] = [];
   private guns: { root: THREE.Group; barrel: THREE.Group }[] = [];
@@ -68,8 +74,7 @@ export class View {
     this.shots = new THREE.InstancedMesh(new THREE.PlaneGeometry(3.6, 0.5), new THREE.MeshBasicMaterial({ map: glowTexture(), color: 0xffc070, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, fog: false }), 96);
     this.shots.frustumCulled = false; this.shots.count = 0;
     this.fire = this.fireWall();
-    this.scene.add(this.sky.mesh, this.sun, this.sun.target, this.hemi, this.fx.points, this.flakes.points, this.crowd.group, this.shots, this.flash, this.fire, this.weather.group);
-    this.hide = [this.fx.points, this.flakes.points, ...this.weather.drops, this.shots];
+    this.scene.add(this.sky.mesh, this.sun, this.sun.target, this.hemi, this.fx.points, this.flakes.points, this.crowd.group, this.debris.group, this.crew.group, this.shots, this.flash, this.fire, this.weather.group);
     this.apply(this.quality);
   }
 
@@ -183,20 +188,24 @@ export class View {
       f.points.visible = m === Mission.Commando || m === Mission.Tunnel;
       f.u.col.value.set(m === Mission.Tunnel ? 0xffa860 : 0xc8a878);
       f.u.a.value = 0.35; f.u.s.value = 0.16;
-      this.fx.u.light.value.set(m === Mission.Commando ? 0x5a6a86 : m === Mission.Tunnel ? 0x6a5a50 : m === Mission.City ? 0xf0c0a0 : 0xffffff);
+      this.fx.u.light.value.set(m === Mission.Commando ? 0x5a6a86 : m === Mission.Search ? 0x3a4a5c : m === Mission.Tunnel ? 0x6a5a50 : m === Mission.City ? 0xf0c0a0 : 0xffffff);
     }
     for (const h of this.helis) scene.remove(h.root);
     for (const r of this.ropes) scene.remove(r);
     for (const h of this.hooks) scene.remove(h);
-    const dark = m === Mission.Tunnel || m === Mission.Commando;
+    for (const l of this.lamps) scene.remove(l.group);
+    clearLamps(); this.lamps = [];
+    const dark = m === Mission.Tunnel || m === Mission.Commando || m === Mission.Search;
     this.helis = []; this.ropes = []; this.hooks = [];
     for (let i = 0; i < n; i++) {
       const c = this.craft(i, m === Mission.Commando ? { ...LIVERIES[2], text: i ? 'KSK 05' : 'KSK 04' } : LIVERIES[i], dark);
-      this.helis.push(c.heli); this.ropes.push(c.rope); this.hooks.push(c.hook); scene.add(c.heli.root, c.rope, c.hook);
+      this.helis.push(c.heli); this.ropes.push(c.rope); this.hooks.push(c.hook); this.lamps.push(c.lamp); scene.add(c.heli.root, c.rope, c.hook, c.lamp.group);
     }
+    this.hide = [this.fx.points, this.flakes.points, ...this.weather.drops, this.shots, ...this.lamps.map((l) => l.flare)];
     const kinds: number[] = [];
     for (let p = 0; p < sim.cur[H.people]; p++) kinds.push(sim.cur[O_PEOPLE + p * PEOPLE_STRIDE + 5]);
-    this.crowd.reset(kinds, dark || m === Mission.City);
+    this.crowd.reset(kinds, (dark && m !== Mission.Search) || m === Mission.City);
+    this.debris.clear(); this.crew.reset(dark || m === Mission.City, m === Mission.Commando && sim.cur[H.troops] > 0); this.parts = [];
     for (const g of this.guns) scene.remove(g.root);
     for (let i = 0; i < sim.cur[H.guns]; i++) {
       const g = (this.gunPool[i] ??= this.gun()); g.root.position.set(sim.cur[O_GUNS + i * 4], sim.cur[O_GUNS + i * 4 + 1], 0); scene.add(g.root);
@@ -211,11 +220,11 @@ export class View {
     this.fp.set(o.x, o.y, 0); this.lead = 0; this.shake = 0;
   }
   private gunPool: View['guns'] = [];
-  /** Hubschrauber samt Seil und Schlinge; einmal gebaut, bleibt er für alle Level. reset() setzt zurück, was ein Flug an ihm verändert hat */
-  private crafts = new Map<string, { heli: Helicopter; rope: THREE.Mesh; hook: THREE.Group }>();
+  /** Hubschrauber samt Seil, Schlinge und Scheinwerfer; einmal gebaut, bleibt er für alle Level. reset() setzt zurück, was ein Flug an ihm verändert hat */
+  private crafts = new Map<string, { heli: Helicopter; rope: THREE.Mesh; hook: THREE.Group; lamp: Searchlight }>();
   private craft(i: number, l: (typeof LIVERIES)[number], dark: boolean) {
     const key = `${i}${l.text}${dark}`, have = this.crafts.get(key);
-    if (have) { (have.heli as { reset?: () => void }).reset?.(); return have; }
+    if (have) { have.heli.reset(); have.lamp.reset(); return have; }
     const heli = new Helicopter(l, dark), g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NODES * 6), 3).setUsage(THREE.DynamicDrawUsage));
     g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(NODES * 6).map((_, k) => (k % 3 === 2 ? 1 : 0)), 3));
@@ -228,7 +237,7 @@ export class View {
     hook.add(new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.1, 8, 20).rotateX(1.35), plain(0xff5a1f, 0.55, 0, { emissive: 0xff4a10, emissiveIntensity: 0.35 })),
       new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8).translate(0, 0.42, 0), plain(0x2a2d30, 0.4, 0.8)));
     if (dark) hook.add(glow(0xff8a3a, 1.6));
-    const c = { heli, rope, hook }; this.crafts.set(key, c);
+    const c = { heli, rope, hook, lamp: new Searchlight(i) }; this.crafts.set(key, c);
     return c;
   }
 
@@ -279,14 +288,32 @@ export class View {
 
   /** Ereignisse eines Simulationsschritts in Effekte übersetzen */
   events() {
-    const { sim, fx } = this, r = Math.random;
+    const { sim, fx, debris } = this, r = Math.random;
     if (sim.cur[H.events]) this.meter.note(`Ereignis ${[...Array(sim.cur[H.events]).keys()].map((i) => sim.cur[O_EV + i * 4])}`);
     for (let i = 0; i < sim.cur[H.events]; i++) {
       const o = O_EV + i * 4, k = sim.cur[o], x = sim.cur[o + 1], y = sim.cur[o + 2];
-      if (k === Ev.Crash) { fx.explosion(x, y, 1.1); this.flash.position.set(x, y + 2, 8); this.flash.intensity = 4000; this.shake = 1.6; }
+      const v = sim.cur[o + 3], b = O_HELI + (sim.cur[H.helis] > 1 && Math.abs(sim.cur[O_HELI + HELI_STRIDE] - x) < Math.abs(sim.cur[O_HELI] - x) ? HELI_STRIDE : 0), hx = sim.cur[b + C.vx], hy = sim.cur[b + C.vy];
+      const paint = this.mission === Mission.Commando ? LIVERIES[2].base : LIVERIES[b > O_HELI ? 1 : 0].base;
+      const sparks = (n: number, k: number) => { for (let j = 0; j < n; j++) { const a = r() * 6.28, q = (3 + r() * 11) * k; fx.add({ x, y, z: 0.6 + r() * 0.8, vx: hx * 0.5 + Math.cos(a) * q, vy: hy * 0.3 + Math.sin(a) * q + 2, vz: r() * 6 - 2, life: 0.3 + r() * 0.6, size: 0.3 + r() * 0.2, color: r() > 0.4 ? 0xffc45a : 0xfff0c0, add: 1, drag: 0.4, g: 17 }); } };
+      if (k === Ev.Crash) {
+        if (v > 0) { fx.explosion(x, y, 1.1); this.flash.position.set(x, y + 2, 8); this.flash.intensity = 4000; this.shake = 1.6; debris.throw(16, x, y, hx, hy, 2.2, paint); debris.throw(4, x, y + 1.5, hx, hy, 3, 0x24272a, true); }
+        else { this.shake = Math.max(this.shake, 0.7); for (let j = 0; j < 14; j++) fx.add({ x: x + r() * 5 - 2.5, y: y - 0.8, z: r() * 3 - 1, vx: r() * 6 - 3, vy: 1 + r() * 3, life: 1.2 + r(), size: 1.3, grow: 2.2, color: 0x8d8478, alpha: 0.4, drag: 1.2, g: -0.4 }); }
+      }
+      if (k === Ev.Scrape) { sparks(4 + Math.round(v * 8), 0.8); this.shake = Math.max(this.shake, 0.25 + v * 0.2); }
+      if (k === Ev.Bump) {
+        this.shake = Math.max(this.shake, Math.min(1.2, 0.2 + v * 0.09)); if (v > 3.5) { sparks(Math.min(16, v * 1.5) | 0, 0.8); debris.throw(Math.min(7, (v - 2) / 1.6) | 0, x, y, hx, hy, 0.7, paint); }
+        const wet = y < sim.cur[H.water] + 0.6;
+        for (let j = 0; j < Math.min(16, 3 + v * 1.4); j++) fx.add({ x: x + r() * 3 - 1.5, y: y + 0.2, z: r() * 3 - 1, vx: r() * 8 - 4, vy: wet ? 3 + r() * v : r() * 2.5, life: 0.7 + r() * 0.5, size: wet ? 0.7 : 1, grow: 2, color: wet ? 0xdfeaf2 : 0xb5ab9a, alpha: 0.4, g: wet ? 8 : 0 });
+      }
+      if (k === Ev.Blade) {
+        sparks(4 + Math.round(Math.min(1, v) * 14), 1.4); this.shake = Math.max(this.shake, 0.4 + Math.min(1, v) * 0.6);
+        if (v > 1.5) debris.throw(5, x, y, hx, hy, 3.2, 0x24272a, true); else if (v > 0.45) debris.throw(1, x, y, hx, hy, 2.4, 0x24272a, true);
+      }
       if (k === Ev.Boom) { fx.explosion(x, y + 1, 1.25); this.flash.position.set(x, y + 5, 9); this.flash.intensity = 4500; this.shake = Math.max(this.shake, 0.6); }
       if (k === Ev.Hit) { fx.explosion(x, y, 0.32); this.shake = 0.8; }
       if (k === Ev.Touch) for (let j = 0; j < 10; j++) fx.add({ x: x + r() * 4 - 2, y: y + 0.2, vx: r() * 8 - 4, vy: r() * 1.5, life: 0.8, size: 1, grow: 2, color: 0xb5ab9a, alpha: 0.3 });
+      // Fels oder Gerüst sackt ab
+      if (k === Ev.Event && sim.cur[o + 3] === Trouble.Fall) { this.shake = Math.max(this.shake, 0.5); for (let j = 0; j < 26; j++) fx.add({ x: x + r() * 10 - 5, y: y - r() * 5, z: r() * 5 - 1, vx: r() * 6 - 3, vy: r() * 2, life: 1.6 + r(), size: 1.4, grow: 2.2, color: 0xa39a8a, alpha: 0.4, drag: 1 }); }
       if (k === Ev.Shot) fx.add({ x: x + r(), y: y + 0.6, life: 0.12, size: 3.2, color: 0xffc070, add: 1 });
       if (k === Ev.Saved || k === Ev.Secure) for (let j = 0; j < 16; j++) { const a = r() * 6.28; fx.add({ x, y: y + 1.5, vx: Math.cos(a) * 6, vy: Math.sin(a) * 6 + 3, life: 0.9, size: 0.5, color: 0x9dffb0, add: 1, g: 6 }); }
     }
@@ -297,7 +324,7 @@ export class View {
    * Auflösung. Alle anderen Aufrufer (Rückblick, Bildschirmfoto, Werkzeuge) bekommen sofort ein fertiges Bild.
    */
   render(dt: number, live = false) {
-    const { sim, fx } = this, v = sim.view, c = sim.cur, t0 = performance.now(), gap = live && this.last ? t0 - this.last : 0;
+    const { sim, fx, debris } = this, v = sim.view, c = sim.cur, t0 = performance.now(), gap = live && this.last ? t0 - this.last : 0;
     if (live) {
       this.last = t0; this.meter.frame(gap, this.js);
       // Vor dem Zeichnen, denn eine neue Größe löscht das Bild
@@ -328,13 +355,15 @@ export class View {
     this.fp.x = damp(this.fp.x, o.x, 14, dt);
     this.fp.y = damp(this.fp.y, o.y, 5, dt);
     this.shake = Math.max(0, this.shake - dt * 1.5);
-    const sh = this.shake * this.shake + (sim.heli(0, C.vrs) || 0) * 0.12;
+    const eye = this.focus === 'heli1' && this.helis.length > 1 ? 1 : 0, sick = 1 - partOf(sim.heli(eye, C.parts), Part.Rotor);
+    const sh = this.shake * this.shake + (sim.heli(0, C.vrs) || 0) * 0.12 + sick * sim.heli(eye, C.n) * 0.09;
     const dist = this.zoom / 2 / Math.tan((this.cam.fov * Math.PI) / 360);
     const side = this.menu ? -vw * 0.2 * Math.min(1, Math.max(0, asp - 0.9)) : 0, up = this.menu ? (asp < 1 ? -4.2 : 0.8) : -2.2;
     this.cam.position.set(this.fp.x + this.lead + side + Math.sin(t * 61) * sh, this.fp.y + up + dist * 0.075 + Math.cos(t * 53) * sh, dist);
     this.cam.rotation.set(-0.075, 0, 0);
     this.cam.updateMatrixWorld();
     const wx = this.weather, wy = c[H.water] > -900 ? c[H.water] : this.mission === Mission.Everest ? this.fp.y - 45 : sim.ground(this.fp.x) - 4;
+    wx.front = c[H.front];
     wx.update(dt, c[H.time], wind, this.cam, dist, wy, this.zoom / tier.px, this.quality);
     const d = this.sky.u.uLight.value, s = this.sun;
     const sx = Math.round(this.cam.position.x / 2) * 2, sy = Math.round(this.fp.y / 2) * 2;
@@ -347,25 +376,32 @@ export class View {
     if (puff) this.dustT = 0;
     if (smoke) this.smokeT = 0;
 
+    // Neustart auf demselben Level: Die Szene bleibt stehen, die Trümmer vom letzten Flug nicht
+    if (c[H.time] < this.clock) { debris.clear(); this.parts = []; } this.clock = c[H.time];
+    debris.sync(sim, c[H.level] * 1000 + c[H.solids]);
+    let lost: Parameters<Survivors['update']>[3] = null;
     for (let i = 0; i < this.helis.length; i++) {
       const g = (f: number) => sim.heli(i, f), m = this.helis[i], alive = c[O_ROPE - 64 + i * 32 + C.alive] > 0;
-      m.show(alive);
+      const p = this.state(i, alive);
+      this.lamp(i, alive, t, dt, wind);
       this.ropes[i].visible = this.hooks[i].visible = alive && g(C.rope) > 0.6;
+      m.update(g(C.x), g(C.y), g(C.th), g(C.yaw), g(C.n), t, dt, g(C.health), p);
+      this.settle(i, p);
+      this.burn(i, p, smoke);
       if (!alive) {
-        if (smoke) fx.add({ x: g(C.x) + Math.random() * 3 - 1.5, y: g(C.y) - 1, vy: 5, life: 2.6, size: 2.4, grow: 2.4, color: 0x2b2826, alpha: 0.5, g: -1 });
+        const calm = p.lies && Math.hypot(g(C.vx), g(C.vy)) < 0.6;
+        lost ??= { x: g(C.x), y: g(C.y), calm, cabin: g(C.cabin), burnt: p.exploded, high: g(C.agl), wet: c[H.water] > -900 && g(C.y) < c[H.water] + 1.5 };
         continue;
       }
-      m.update(g(C.x), g(C.y), g(C.th), g(C.yaw), g(C.n), t, dt, g(C.health));
-      this.settle(i);
       if (this.ropes[i].visible) this.rope(i, g(C.rope), g(C.hang) >= 0);
       const low = g(C.agl);
       if (puff && low < 13 && g(C.n) > 0.55 && this.mission !== Mission.City) {
         const k = (1 - low / 13) * g(C.thrust), side = Math.random() > 0.5 ? 1 : -1;
-        const col = [0xb3a98c, 0, 0xf2f6fa, 0x8a7868, 0xb39a74][this.mission];
+        const col = [0xb3a98c, 0, 0xf2f6fa, 0x8a7868, 0xb39a74, 0x8f8a72][this.mission];
         for (let q = 0; q < 2; q++) fx.add({ x: g(C.x) + side * (1 + Math.random() * 4), y: g(C.y) - 1.7 - low + 0.3, z: Math.random() * 5 - 2.5, vx: side * (7 + Math.random() * 9) * k, vy: Math.random() * 2.4 * k, vz: Math.random() * 6 - 3, life: 0.7 + Math.random() * 0.8, size: 0.9, grow: 3.2, color: col, alpha: 0.26 * k, drag: 1.4 });
       }
-      if (smoke && g(C.health) < 0.65) fx.add({ x: g(C.x) - g(C.yaw), y: g(C.y) + 1.1, vx: g(C.vx) * 0.3, vy: 2, life: 1.8, size: 0.9, grow: 2.2, color: g(C.health) < 0.35 ? 0x181614 : 0x6a6662, alpha: 0.55 });
     }
+    debris.update(sim, dt, c[H.water]); this.crew.update(dt, sim, debris, lost, c[H.water]);
 
     for (let p = 0; p < c[H.people]; p++) {
       const q = O_PEOPLE + p * PEOPLE_STRIDE, st = c[q + 4];
@@ -394,6 +430,9 @@ export class View {
       fx.add({ x: c[q] - 6, y: c[q + 1], z: -6, vx: 20, life: 0.5, size: 1.2, grow: 1, color: 0xff9a50, add: 0.9 });
     });
     this.flash.intensity *= Math.exp(-dt * 5);
+    // Die Leuchtrakete taucht das Tal in rotes Licht
+    const fl = this.level!.search?.flare;
+    if (fl && fl.k > 0) { this.flash.position.set(fl.x, fl.y, fl.z); this.flash.intensity = 2600 * fl.k; }
 
     this.fire.visible = this.mission === Mission.Tunnel && c[H.dist] > 15;
     if (this.fire.visible) {
@@ -426,18 +465,54 @@ export class View {
   private tick = 0; private last = 0; private js = 0;
   private hide: THREE.Object3D[] = [];
 
+  /** Scheinwerfer nachführen: Richtung aus der Simulation, Trübung der Luft aus dem Wetter */
+  private lamp(i: number, alive: boolean, t: number, dt: number, wind: number) {
+    const { sim } = this, g = (f: number) => sim.heli(i, f), wx = this.weather, x = g(C.x), y = g(C.y), a = g(C.beam), c = Math.cos(g(C.th)), n = Math.sin(g(C.th)), bx = 1.75 * g(C.yaw);
+    const free = g(C.light) ? sim.ray(x + bx * c - 0.95 * n, y - bx * n - 0.95 * c, a, 135) : 60;
+    const haze = this.mission === Mission.Tunnel ? 0.55 : Math.min(1, 0.15 + 0.35 * wx.haze + 0.75 * wx.mist + 0.3 * wx.precip);
+    this.lamps[i].update({ x, y, th: g(C.th), yaw: g(C.yaw), a, on: g(C.light) > 0, alive, vx: g(C.vx) }, free, t, dt, haze, wx.snowing, wind, this.cam);
+  }
   /** Wie tief stünden die Kufen im Boden? Um so viel federt das Gestell sichtbar ein. */
-  private settle(i: number) {
+  private settle(i: number, p: Parts) {
     const { sim } = this, b = O_HELI + i * HELI_STRIDE, c = sim.cur, x = sim.heli(i, C.x), y = sim.heli(i, C.y), th = sim.heli(i, C.th);
-    if (c[b + C.agl] > 1) { this.helis[i].settle(0, 0); return; }
+    const right = sim.heli(i, C.yaw) > 0, bend = (s: number) => LEG * (1 - ((s > 0) === right ? p.front : p.rear));
+    if (c[b + C.agl] > 1) { this.helis[i].settle(LEG * (1 - p.front), LEG * (1 - p.rear)); return; }
     // Auf Dächern und Felsen gilt deren ebene Oberkante, sonst das Gelände unter jedem Kufenende
     const surf = c[b + C.y] + SKID_Y - c[b + C.agl], roof = surf > sim.ground(x) + 0.3;
     const sink = (s: number) => {
-      const px = x + s * Math.cos(th) + SKID_Y * Math.sin(th), py = y - s * Math.sin(th) + SKID_Y * Math.cos(th);
+      const leg = SKID_Y + (s ? bend(s) : (bend(1) + bend(-1)) / 2), px = x + s * Math.cos(th) + leg * Math.sin(th), py = y - s * Math.sin(th) + leg * Math.cos(th);
       return Math.min(0.5, Math.max(0, (roof ? surf : sim.ground(px)) + 0.03 - py));
     };
-    const l = sink(-SKID_X), r = sink(SKID_X), mid = Math.max(0, sink(0) - (l + r) / 2), right = sim.heli(i, C.yaw) > 0;
-    this.helis[i].settle((right ? r : l) + mid, (right ? l : r) + mid);
+    const l = sink(-SKID_X), r = sink(SKID_X), mid = Math.max(0, sink(0) - (l + r) / 2);
+    this.helis[i].settle((right ? r : l) + mid + LEG * (1 - p.front), (right ? l : r) + mid + LEG * (1 - p.rear));
+  }
+  /** Bauteile aus der Simulation lesen; was gerade abbricht, fällt ab hier als eigenes Teil */
+  private state(i: number, alive: boolean): Parts {
+    const c = this.sim.cur, b = O_HELI + i * HELI_STRIDE, k = c[b + C.parts], f = c[b + C.flags], q = (p: Part) => partOf(k, p), m = this.helis[i];
+    const p: Parts = {
+      front: q(Part.Front), rear: q(Part.Rear), rotor: q(Part.Rotor), tail: q(Part.Tail), engine: q(Part.Engine), cell: q(Part.Cell), gone: !!(f & Flag.RotorOff),
+      lost: !alive, exploded: !!(f & Flag.Exploded), half: !!(f & Flag.Half), lies: !alive && (q(Part.Cell) === 0 || !!(f & Flag.Exploded)) && !!(f & Flag.Lying) && !(f & Flag.Wet),
+    };
+    const off = p.tail <= 0 || (p.exploded && i % 2 === 0), was = this.parts[i];
+    if (off && m.tail.parent === m.body) this.debris.drop(m.tail, c[b + C.vx] * 0.7, c[b + C.vy]);
+    else if (!off && m.tail.parent !== m.body) { this.debris.forget(m.tail); m.attachTail(); }
+    if (was && Math.min(p.front, p.rear) <= 0.15 && Math.min(was.front, was.rear) > 0.15) this.debris.throw(2, c[b + C.x], c[b + C.y] - 1.4, c[b + C.vx], 0, 0.8, 0x1b1d20, true);
+    return (this.parts[i] = p);
+  }
+  /** Rauch wird mit dem Triebwerksschaden dichter und dunkler, dazu Flammen und deren Schein */
+  private burn(i: number, p: Parts, tick: boolean) {
+    const g = (f: number) => this.sim.heli(i, f), { fx } = this, r = Math.random, th = g(C.th), bx = -0.9 * g(C.yaw), by = p.lies ? 0.4 : 1.15;
+    const x = g(C.x) + bx * Math.cos(th) + by * Math.sin(th), y = g(C.y) - bx * Math.sin(th) + by * Math.cos(th), wet = (this.sim.cur[O_HELI + i * HELI_STRIDE + C.flags] & Flag.Wet) !== 0;
+    const fire = !wet && (g(C.fire) > 0 || p.exploded), sick = Math.max(1 - p.engine, (0.6 - p.cell) * 1.2);
+    if (fire) {
+      const k = p.exploded ? 1.5 : 1, f = 260 * k * (0.8 + 0.2 * Math.sin(this.time * 19) * Math.sin(this.time * 7.3));
+      if (this.flash.intensity < f) { this.flash.position.set(x, y + 1.2, 3.5); this.flash.intensity = f; }
+      if (tick) for (let j = 0; j < 3 * k; j++) fx.add({ x: x + (r() - 0.5) * 1.5 * k, y: y + r() * 0.4, z: 0.5 + r() * 0.7, vx: g(C.vx) * 0.55 + r() * 2 - 1, vy: g(C.vy) * 0.6 + 3 + r() * 3, life: 0.35 + r() * 0.45, size: 0.9 * k, grow: 0.6, color: [0xffd27a, 0xff8a2a, 0xff5a18][(r() * 3) | 0], alpha: 0.9, add: 0.92, drag: 1 });
+    }
+    if (tick && !wet && (fire || sick > 0.2)) {
+      const k = fire ? 1 : Math.min(1, (sick - 0.1) * 1.3);
+      fx.add({ x: x + (r() - 0.5) * 0.6, y: y + 0.3, z: r() * 0.8 - 0.4, vx: g(C.vx) * 0.3, vy: 2 + k * 1.6, life: 1.2 + k * 1.9, size: 0.5 + k * 0.9, grow: 1.2 + k * 1.4, color: fire ? 0x181614 : k > 0.75 ? 0x3a3734 : k > 0.4 ? 0x6b6763 : 0x9a9692, alpha: 0.16 + k * (fire ? 0.48 : 0.3), g: -0.7 });
+    }
   }
   private rope(i: number, l: number, loaded: boolean) {
     const v = this.sim.view, b = O_ROPE + i * NODES * 2, a = this.ropes[i].geometry.attributes.position as THREE.BufferAttribute;

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { LAMP, lampU } from './searchlight';
 import { tier } from './tier';
 
 const MAX = 1400;
@@ -23,7 +24,7 @@ export class Particles {
   private geo = new THREE.BufferGeometry(); private at: THREE.BufferAttribute[] = [];
   private c = new THREE.Color();
   /** px: Bildpunkte je Meter in 1 m Abstand; top: größter Durchmesser in Bildpunkten; fit: Verkleinerung, wenn zu viel Fläche zusammenkommt */
-  readonly u = { px: { value: 400 }, top: { value: 260 }, fit: { value: 1 }, light: { value: new THREE.Color(1, 1, 1) } };
+  readonly u = { px: { value: 400 }, top: { value: 260 }, fit: { value: 1 }, light: { value: new THREE.Color(1, 1, 1) }, ...lampU };
   /** Abstand der Spielebene von der Kamera und Bildfläche in Punkten, für die Schätzung der überdeckten Fläche */
   dist = 100; area = 1e6;
 
@@ -32,12 +33,12 @@ export class Particles {
     const m = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, uniforms: this.u,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendEquation: THREE.AddEquation,
-      vertexShader: `attribute vec4 aCol; attribute vec2 aSiz; varying vec4 c; varying float ad; uniform float px, top, fit;
-        void main(){ c = aCol; ad = aSiz.y; vec4 m = modelViewMatrix * vec4(position,1.0); gl_Position = projectionMatrix * m;
+      vertexShader: `attribute vec4 aCol; attribute vec2 aSiz; varying vec4 c; varying float ad, vL; uniform float px, top, fit; ${LAMP}
+        void main(){ vL = lampLight(position); c = aCol; ad = aSiz.y; vec4 m = modelViewMatrix * vec4(position,1.0); gl_Position = projectionMatrix * m;
           gl_PointSize = clamp(aSiz.x * fit * px / -m.z, 1.0, top); }`,
-      fragmentShader: `varying vec4 c; varying float ad; uniform vec3 light;
+      fragmentShader: `varying vec4 c; varying float ad, vL; uniform vec3 light;
         void main(){ vec2 q = gl_PointCoord - 0.5; float r = length(q) * 2.0; if (r > 1.0) discard; float a = smoothstep(1.0, 0.1, r) * c.a;
-          vec3 k = c.rgb * mix(light * (0.8 - q.y * 0.7), vec3(1.6), ad);
+          vec3 k = c.rgb * mix(light * (0.8 - q.y * 0.7) + vec3(1.0, 0.94, 0.82) * (vL * 1.5), vec3(1.6), ad);
           gl_FragColor = vec4(k * a, a * (1.0 - ad));
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -100,7 +101,7 @@ export class Particles {
 /** Schneetreiben bzw. Schwebstaub, läuft komplett auf der GPU. */
 export class Flakes {
   readonly points: THREE.Points;
-  readonly u = { t: { value: new THREE.Vector2() }, c: { value: new THREE.Vector3() }, px: { value: 400 }, col: { value: new THREE.Color() }, a: { value: 0.7 }, s: { value: 0.3 } };
+  readonly u = { t: { value: new THREE.Vector2() }, c: { value: new THREE.Vector3() }, px: { value: 400 }, col: { value: new THREE.Color() }, a: { value: 0.7 }, s: { value: 0.3 }, ...lampU };
   constructor(n = 900) {
     const p = new Float32Array(n * 3);
     for (let i = 0; i < p.length; i++) p[i] = Math.random();
@@ -108,12 +109,12 @@ export class Flakes {
     g.setAttribute('position', new THREE.BufferAttribute(p, 3));
     this.points = new THREE.Points(g, new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, uniforms: this.u,
-      vertexShader: `uniform vec2 t; uniform vec3 c; uniform float px, s; varying float f;
+      vertexShader: `uniform vec2 t; uniform vec3 c; uniform float px, s; varying float f, vL; ${LAMP}
         void main(){ vec3 b = vec3(130.0, 80.0, 75.0); vec3 q = position * b; q.xy += t * (0.7 + 0.6 * fract(position.z * 17.0));
           q.y += sin(t.x * 0.13 + position.x * 40.0) * 1.2; q.xy = mod(q.xy - c.xy + b.xy * 0.5, b.xy) - b.xy * 0.5 + c.xy; q.z -= 48.0;
           vec4 m = viewMatrix * vec4(q, 1.0); gl_Position = projectionMatrix * m; f = fract(position.x * 91.0);
-          gl_PointSize = max(1.2, s * (0.5 + f) * px / -m.z); }`,
-      fragmentShader: `uniform vec3 col; uniform float a; varying float f; void main(){ float r = length(gl_PointCoord - 0.5) * 2.0; gl_FragColor = vec4(col, a * (0.4 + 0.6 * f) * smoothstep(1.0, 0.2, r)); }`,
+          vL = lampLight(q); gl_PointSize = max(1.2, s * (0.5 + f) * px / -m.z); }`,
+      fragmentShader: `uniform vec3 col; uniform float a; varying float f, vL; void main(){ float r = length(gl_PointCoord - 0.5) * 2.0; gl_FragColor = vec4(col * (1.0 + 2.5 * vL), a * (1.0 + vL) * (0.4 + 0.6 * f) * smoothstep(1.0, 0.2, r)); }`,
     }));
     this.points.frustumCulled = false;
     this.points.renderOrder = 19;

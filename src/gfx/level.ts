@@ -8,11 +8,12 @@ import { fbm2 } from './noise';
 import { Terrain, ZF } from './terrain';
 import { Vegetation } from './vegetation';
 import { Lake } from './water';
+import { hut, overhang, SearchScene, snag } from './search';
 import { glow } from './helicopter';
 import { glowField } from './glows';
 import { assignDepth } from './shadow';
 
-const KIND: Ground[] = ['alpine', 'street', 'snow', 'tunnel', 'desert'];
+const KIND: Ground[] = ['alpine', 'street', 'snow', 'tunnel', 'desert', 'alpine'];
 
 const range = (a: number, b: number, s: number) => Array.from({ length: Math.ceil((b - a) / s) + 1 }, (_, i) => a + i * s);
 
@@ -73,6 +74,8 @@ export class Level {
   private chunks = new Map<number, THREE.Mesh>();
   private blink: THREE.Sprite[] = [];
   private socks: THREE.Object3D[] = [];
+  /** Sperre auf einem Tankplatz (Störung aus drama.rs): von Anfang an gebaut, damit im Flug nichts nachlädt */
+  private shut: { i: number; o: THREE.Object3D }[] = []; private beat = 0;
   private mGround: THREE.Material;
   private mFacade = facadeMaterial();
   /** Dasselbe Gestein für einzelne Felsen und für verstreute Brocken (instanziert) */
@@ -89,13 +92,14 @@ export class Level {
   private pads: Pad[];
   /** Gelände, Bewuchs und See; im Tunnel gibt es nichts davon */
   terrain: Terrain | null = null; flora: Vegetation | null = null; lake: Lake | null = null;
+  search: SearchScene | null = null;
 
   constructor(private sim: Sim) {
     const m = (this.mission = sim.cur[H.mission]);
     this.pads = sim.pads();
     this.mGround = groundMaterial(KIND[m]);
     // Lose Brocken aus dem Gestein der jeweiligen Landschaft
-    const kind = (['rock', 'rock', 'gneiss', 'tunnel', 'sandstone'] as const)[m];
+    const kind = (['rock', 'rock', 'gneiss', 'tunnel', 'sandstone', 'rock'] as const)[m];
     this.mRock = rockMaterial(kind); this.mStone = rockMaterial(kind, true);
     for (const q of [this.mRock, this.mStone]) (q.userData.env as THREE.IUniform<THREE.Vector4> | undefined)?.value.setX(-999);
     this.mHazard = this.hazard();
@@ -111,6 +115,7 @@ export class Level {
     if (m === Mission.Tunnel) this.tunnelPad();
     if (this.glows.length) this.group.add(glowField(this.glows));
     if (this.lake) this.lake.onMirror = (on) => this.flora?.mirror(on);
+    if (m === Mission.Search) { this.search = new SearchScene(sim, this.terrain!); this.group.add(this.search.group); }
     this.sync(true); assignDepth(this.group);
   }
   /** Feststehende Lichtpunkte, am Ende ein einziges Netz */
@@ -132,7 +137,7 @@ export class Level {
   }
 
   private pad(p: Pad, m: number) {
-    const cx = (p.x0 + p.x1) / 2, r = Math.min((p.x1 - p.x0) / 2, 9), dark = m === Mission.Commando;
+    const cx = (p.x0 + p.x1) / 2, r = Math.min((p.x1 - p.x0) / 2, 9), dark = m === Mission.Commando || m === Mission.Search;
     const t = padTexture(p.kind, dark);
     const d = this.mesh(new THREE.CircleGeometry(r, 48).rotateX(-Math.PI / 2), keep(`pad ${t.uuid}`, () => new THREE.MeshStandardMaterial({ map: t, transparent: true, roughness: 0.85, emissive: 0xffffff, emissiveMap: t, emissiveIntensity: dark ? 0.35 : 0.1 })), this.group, false);
     d.position.set(cx, p.y + 0.02, -1.5);
@@ -145,6 +150,16 @@ export class Level {
       const x = p.x1 - 1.2, z = -10.5;
       this.mesh(mergeGeometries([new THREE.CylinderGeometry(1.3, 1.3, 5.4, 24).rotateZ(Math.PI / 2).translate(x - 2, p.y + 2, z), box(0.3, 1.2, 2, x - 4, p.y + 0.6, z), box(0.3, 1.2, 2, x, p.y + 0.6, z)])!, plain(0xe9e7de, 0.4, 0.2));
       this.mesh(new THREE.CylinderGeometry(1.32, 1.32, 0.9, 24).rotateZ(Math.PI / 2).translate(x - 2, p.y + 2, z), plain(0xf0b414, 0.5));
+    }
+    if (p.kind === PAD_FUEL) {
+      const o = new THREE.Group(), y = p.y, k = Math.min(r, 7); o.visible = false;
+      for (const a of [0.7, -0.7]) this.mesh(new THREE.BoxGeometry(k * 2, 0.16, 0.9).rotateY(a).translate(cx, y + 0.1, -1.5), this.mHazard, o);
+      const z = -7.5; // Tankwagen mit Panne, steht hinter der Flugebene
+      this.mesh(mergeGeometries([new THREE.CylinderGeometry(1.15, 1.15, 5.2, 18).rotateZ(Math.PI / 2).translate(cx - 0.9, y + 2, z), box(7.6, 0.3, 1.9, cx, y + 0.85, z)])!, this.mUnit, o);
+      this.mesh(box(1.7, 2, 2.1, cx + 2.9, y + 1.9, z), this.mRed, o);
+      this.mesh(mergeGeometries([-2.8, -1.5, 2.8].map((q) => new THREE.CylinderGeometry(0.55, 0.55, 2.2, 14).rotateX(Math.PI / 2).translate(cx + q, y + 0.55, z)))!, plain(0x17181a, 0.9), o);
+      this.lamp(cx + 2.9, y + 3.2, z + 0.4, o, 3, 0xffa020);
+      this.group.add(o); this.shut.push({ i: this.pads.findIndex((q) => q.x0 === p.x0), o });
     }
     if (!(p.kind & PAD_LZ)) {
       const x = p.x0 + 0.6, z = -9, pole = this.mesh(cyl(0.07, 6, x, p.y + 3, z), plain(0xe8e8e8, 0.5, 0.3));
@@ -161,7 +176,7 @@ export class Level {
     this.mesh(g, plain(wall, 0.6, 0.15, { side: THREE.DoubleSide }));
     this.mesh(box(10, 5.6, 0.2, cx + 5, y + 2.7, z + 7.6), plain(0x23282c, 0.7));
     this.mesh(box(9.4, 0.25, 0.1, cx + 5, y + 5.7, z + 7.75), plain(0xffe2a0, 0.5, 0, { emissive: 0xffd080, emissiveIntensity: 1.6 }), this.group, false);
-    if (m === Mission.School) {
+    if (m === Mission.School || m === Mission.Search) {
       this.mesh(box(9, 6, 9, cx - 13, y + 3, z), this.mUnit);
       this.mesh(box(9.6, 2.4, 9.6, cx - 13, y + 7.2, z), plain(0x1d2b33, 0.08, 0.6));
       this.mesh(box(10.4, 0.5, 10.4, cx - 13, y + 8.6, z), this.mRed);
@@ -324,6 +339,9 @@ export class Level {
         this.mesh(box(w + 0.8, 0.7, 24, cx, s.y1 - 0.34, -7.2), this.mConcrete, o);
         break;
       }
+      case K.Overhang: o.add(overhang(s, this.mRock, (x) => this.sim.ground(x))); break;
+      case K.Hut: o.add(hut(s)); break;
+      case K.Tree: o.add(snag(s)); break;
       default: this.mesh(block(s.x0, s.y0, s.x1, s.y1, -3, 3, 0), this.mConcrete, o);
     }
     return o;
@@ -355,6 +373,7 @@ export class Level {
   }
   update(cam: THREE.PerspectiveCamera, t: number, wind: number, quality: number) {
     const camX = cam.position.x;
+    this.search?.update(t);
     this.terrain?.update(cam, quality); this.flora?.update(cam, t, quality);
     setRockQuality(quality);
     if (this.mission === Mission.Tunnel) {
@@ -366,6 +385,8 @@ export class Level {
       if (!busy && this.todo.length) this.next();
     } else if (this.todo.length) this.next();
     for (const m of this.movers) this.sim.solidOffset(m.i, m.o.position);
+    // Sperren wechseln selten: nur ab und zu nachsehen, die Liste legt jedes Mal neue Objekte an
+    if (this.shut.length && !(this.beat++ & 15)) { const ps = this.sim.pads(); for (const s of this.shut) s.o.visible = !(ps[s.i].kind & PAD_FUEL); }
     const on = t % 1.5 < 0.75;
     for (const b of this.blink) b.visible = on;
     for (const s of this.socks) {

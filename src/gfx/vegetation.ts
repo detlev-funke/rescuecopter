@@ -192,7 +192,7 @@ export class Vegetation {
   constructor(private terrain: Terrain, private sim: Sim, readonly mission: number, private pads: Pad[], private mRock: THREE.Material) {
     const t0 = performance.now();
     this.x0 = terrain.x0; this.water = sim.cur[H.water]; this.sd.set(...MOODS[mission].sunDir).normalize();
-    if (mission === Mission.School || mission === Mission.Commando) this.grow(mission);
+    if (mission === Mission.School || mission === Mission.Commando || mission === Mission.Search) this.grow(mission);
     this.boulders(mission);
     this.ms = performance.now() - t0;
   }
@@ -200,7 +200,7 @@ export class Vegetation {
   private grow(mission: number) {
     const f = (this.fl = flora()), tex = (this.atlas = floraTexture(f));
     ({ u: this.u, mats: this.mats, depth: this.depth } = vegLook(tex));
-    const all = mission === Mission.School ? this.alpine(f) : this.desert(f), r = rng(4711);
+    const all = mission === Mission.Commando ? this.desert(f) : this.alpine(f), r = rng(4711);
     // Zufällige Reihenfolge: auf sparsamen Stufen zeigt die Karte nur den Anfang der Liste und dünnt so gleichmäßig aus
     for (let i = all.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)), t = all[i]; all[i] = all[j]; all[j] = t; }
     const near = (this.nearP = all.filter((p) => p.z >= NEAR_Z)), far = (this.farP = all.filter((p) => p.z < NEAR_Z));
@@ -273,7 +273,7 @@ export class Vegetation {
   private blocked(x: number, z: number) { return z > -44 && this.pads.some((p) => x > p.x0 - 14 && x < p.x1 + 14); }
   private site(x: number, z: number): Site {
     const t = this.terrain, y = t.at(x, z), gx = (t.at(x + 2.5, z) - t.at(x - 2.5, z)) / 5, gz = (t.at(x, z + 2.5) - t.at(x, z - 2.5)) / 5;
-    const alt = y + (noise2(x * 0.01, z * 0.01, 4) - 0.5) * 40, wood = noise2(x * 0.012, z * 0.012, 5) * 0.65 + noise2(x * 0.05, z * 0.05, 6) * 0.35;
+    const alt = y + (noise2(x * 0.01, z * 0.01, 4) - 0.5) * 40, wood = noise2(x * 0.012, z * 0.012, 5) * 0.65 + noise2(x * 0.05, z * 0.05, 6) * 0.35 + (this.mission === Mission.Search ? 0.13 : 0);
     return { y, slope: Math.hypot(gx, gz), alt, wood, line: 1 - sstep(alt, 82, 128), sun: clamp(0.5 - (gx * this.sd.x + gz * this.sd.z) * 1.3, 0, 1),
       wet: clamp(Math.exp(-Math.max(0, y - this.water) / 7) + (noise2(x * 0.018, z * 0.018, 9) - 0.5) * 0.6, 0, 1) };
   }
@@ -412,7 +412,7 @@ export class Vegetation {
 
   /** Bodenbewuchs eines Streifens: Gras, Kräuter, Blumen in Flecken, Schilf am Ufer; in der Wüste dürre Horste */
   private *tufts(B: Quads, ci: number, sum: Uint16Array): Generator<void> {
-    const f = this.fl!, C = f.cover, r = rng(9001 + ci * 7919 + this.mission * 31), xa = this.x0 + ci * CHUNK, w = this.water, t = this.terrain, alpine = this.mission === Mission.School;
+    const f = this.fl!, C = f.cover, r = rng(9001 + ci * 7919 + this.mission * 31), xa = this.x0 + ci * CHUNK, w = this.water, t = this.terrain, alpine = this.mission !== Mission.Commando;
     let n = 0; sum.fill(0); const wide = new Set([C.gras, C.grasBreit, C.grasAlm, C.duerrgrasBreit, C.segge]);
     // Vorn und an der Spielebene dicht, nach hinten lichter: dort ist jeder Horst im Bild nur noch wenige Punkte groß
     for (let z0 = 30, st = 0.8; z0 > COVER_Z; z0 -= st, st = z0 > 7 ? 0.8 : z0 > -25 ? 0.9 : 0.9 + (-z0 - 25) * 0.025) { yield; for (let gx = xa; gx < xa + CHUNK; gx += st) {

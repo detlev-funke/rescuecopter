@@ -106,7 +106,7 @@ export class Terrain {
     for (let j = 0; j < jn; j += 2) for (let i = 0; i < nx; i += 2) h[j * nx + i] = shape.height(xa + i * CELL, z0 + j * CELL);
     for (let j = jn; j < nz; j++) for (let i = 0; i < nx; i++) h[j * nx + i] = shape.height(xa + i * CELL, z0 + j * CELL);
     // Runsen in die fernen Flanken graben; Ufer und alles nahe der Spielebene bleiben, wie sie sind
-    const power = [0.5, 0, 0.45, 0, 0.3][m], lw = (nx + 1) / 2, ln = jn / 2 + 1;
+    const power = [0.5, 0, 0.45, 0, 0.3, 0.4][m], lw = (nx + 1) / 2, ln = jn / 2 + 1;
     if (power > 0 && lw * ln < 131072) {
       const lh = new Float32Array(lw * ln), mk = new Float32Array(lw * ln);
       for (let j = 0; j < ln; j++) for (let i = 0; i < lw; i++) {
@@ -138,7 +138,7 @@ export class Terrain {
     if (rl) {
       this.rel = new ReliefCPU(shared.uNoise.value.image.data as Uint8Array, rl);
       // Auf sanften Hängen (Wiese, Firn, Sand) nur ein Teil des Reliefs, die volle Tiefe gehört dem Fels
-      const soft = [0.55, 0, 0.6, 0, 0.3][m];
+      const soft = [0.55, 0, 0.6, 0, 0.3, 0.45][m];
       for (let o = 0; o < n; o++) amp[o] = soft + (1 - soft) * THREE.MathUtils.smoothstep(Math.hypot(sx[o], sz[o]), 0.3, 0.85);
       // Schmale Grate würden von beiden Seiten her zu Nadeln abgetragen: je schärfer die Kuppe, desto weniger Relief
       for (let j = 2; j < nz - 2; j++) for (let i = 2; i < nx - 2; i++) {

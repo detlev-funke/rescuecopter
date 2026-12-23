@@ -6,6 +6,7 @@ pub const M_CITY: u32 = 1;
 pub const M_EVEREST: u32 = 2;
 pub const M_TUNNEL: u32 = 3;
 pub const M_COMMANDO: u32 = 4;
+pub const M_SEARCH: u32 = 5;
 
 // Arten von Hindernissen; die Zahlen kennt auch src/sim.ts.
 pub const K_BUILDING: u8 = 0;
@@ -22,6 +23,10 @@ pub const K_BUNKER: u8 = 10;
 pub const K_SCAFFOLD: u8 = 11;
 pub const K_ROCK: u8 = 12;
 pub const K_ICE: u8 = 13;
+// Nachtsuche: Felsdach an der Klammwand, Hütte, einzeln stehender Baum
+pub const K_OVERHANG: u8 = 14;
+pub const K_HUT: u8 = 15;
+pub const K_TREE: u8 = 16;
 
 pub const P_BASE: u8 = 1;
 pub const P_FUEL: u8 = 2;
@@ -129,6 +134,7 @@ impl World {
                 w.tunnel_extend(0.0);
             }
             M_COMMANDO => w.commando(stage, &mut r),
+            M_SEARCH => w.search(stage, &mut r),
             _ => w.school(stage, &mut r),
         }
         w
@@ -222,6 +228,47 @@ impl World {
             }
         }
         false
+    }
+    /// Länge eines Strahls von (x, y) in Richtung a bis zum ersten Hindernis, höchstens max.
+    pub fn ray(&self, x: f32, y: f32, a: f32, max: f32) -> f32 {
+        let (s, c) = a.sin_cos();
+        let mut best = max;
+        for b in &self.solids {
+            let (x0, y0, x1, y1) = b.b();
+            let (mut t0, mut t1) = (0.0f32, best);
+            for (p, d, lo, hi) in [(x, c, x0, x1), (y, s, y0, y1)] {
+                if d.abs() < 1e-5 {
+                    if p < lo || p > hi {
+                        t1 = -1.0;
+                    }
+                } else {
+                    let (u, v) = ((lo - p) / d, (hi - p) / d);
+                    t0 = t0.max(u.min(v));
+                    t1 = t1.min(u.max(v));
+                }
+            }
+            if t0 < t1 {
+                best = t0;
+            }
+        }
+        let hit = |t: f32| {
+            let (px, py) = (x + c * t, y + s * t);
+            py < self.ground(px).max(self.water) || py > self.ceiling(px)
+        };
+        let mut t = 0.0;
+        while t < best {
+            let n = (t + 1.5).min(best);
+            if hit(n) {
+                let (mut lo, mut hi) = (t, n);
+                for _ in 0..5 {
+                    let m = (lo + hi) / 2.0;
+                    if hit(m) { hi = m } else { lo = m }
+                }
+                return hi;
+            }
+            t = n;
+        }
+        best
     }
     pub fn pad_at(&self, x: f32, y: f32) -> u8 {
         self.pads
@@ -505,6 +552,86 @@ impl World {
         }
         self.wind = r.range(-2.0, 2.0);
         self.gust = 1.5;
+    }
+
+    /// Nachtsuche: bewaldetes Tal mit einer tiefen Klamm und einem Bergsee. Die Einsatzorte sind Verstecke,
+    /// wer dort sitzt und welche Spuren hinführen, legt search.rs fest.
+    fn search(&mut self, stage: u32, r: &mut Rng) {
+        let st = stage.min(6) as f32;
+        self.x1 = 690.0 + 40.0 * st;
+        self.top = 150.0;
+        self.water = 8.0;
+        let (sd, end) = (self.seed, self.x1);
+        // Klamm: Mitte und halbe Breite des Grunds, mit jeder Stufe enger; dahinter der See
+        let gx = 318.0 + r.range(-14.0, 14.0);
+        let gw = 27.0 - st;
+        let tx = end - 212.0;
+        self.fill(|x| {
+            let hills = 43.0 + fbm(sd, x / 74.0) * 12.0 + noise(sd + 5, x / 13.0) * 1.0;
+            let rise = smooth(end - 165.0, end - 20.0, x) * 26.0;
+            let wall = (smooth(26.0, 0.0, x) + smooth(end - 26.0, end, x)) * 44.0;
+            let d = (x - gx).abs();
+            // Am Grund ein Fluss, auf beiden Seiten eine Kiesbank bis zur Wand
+            let floor = 3.0 + 7.4 * smooth(gw - 18.0, gw - 13.0, d) + noise(sd + 6, x / 5.0) * 0.25;
+            let h = lerp(hills + rise, floor, 1.0 - smooth(gw, gw + 15.0, d));
+            lerp(h, 0.0, 1.0 - smooth(20.0, 74.0, (x - tx).abs())) + wall
+        });
+        let y = self.pad(74.0, 15.0, P_BASE | P_FUEL);
+        self.start = (74.0, y);
+        self.pad(lerp(gx + gw + 15.0, tx - 74.0, 0.55), 11.0, P_FUEL);
+
+        let deep = stage >= 2;
+        // Felsdächer: rechts erst ab Stufe 2, darunter wird es eng
+        let by = 24.0 + r.range(0.0, 2.0);
+        self.add(K_OVERHANG, gx - gw - 13.0, by, gx - gw + 6.0, by + 3.6);
+        self.spots.push(Spot { x: gx - gw + 1.0, y: by + 3.6, r0: gx - gw - 5.0, r1: gx - gw + 5.0 });
+        if deep {
+            let cy = 26.0 + r.range(0.0, 3.0);
+            self.add(K_OVERHANG, gx + gw - 6.5, cy, gx + gw + 13.0, cy + 4.0);
+            for s in [-1.0, 1.0] {
+                let x = gx + s * (gw - 2.0);
+                let y = self.ground(x);
+                self.spots.push(Spot { x, y, r0: x.min(x - s * 11.0), r1: x.max(x - s * 11.0) });
+            }
+            let t = 12.0 + r.range(0.0, 3.0);
+            self.add(K_ROCK, tx - 6.0, -6.0, tx + 6.0, t);
+            self.spots.push(Spot { x: tx, y: t, r0: tx - 5.0, r1: tx + 5.0 });
+        }
+        // Wald: Lichtungen zwischen einzelnen hohen Bäumen
+        let wood = |w: &mut World, x: f32, r: &mut Rng| {
+            let y = w.ground(x);
+            w.flatten(x - 5.0, x + 5.0, y, 9.0);
+            w.spots.push(Spot { x, y, r0: x - 6.0, r1: x + 6.0 });
+            for s in [-1.0, 1.0] {
+                if stage >= 2 || s > 0.0 {
+                    let tx = x + s * r.range(14.0, 19.0);
+                    let g = w.ground(tx);
+                    w.add(K_TREE, tx - 0.9, g - 2.0, tx + 0.9, g + r.range(12.0, 15.0 + st));
+                }
+            }
+        };
+        wood(self, 142.0 + r.range(-6.0, 10.0), r);
+        wood(self, 222.0 + r.range(-10.0, 12.0), r);
+        // Hinter dem See: verlassene Hütte, dahinter der Hang zum Grat
+        let hx = end - 122.0;
+        let y = self.ground(hx + 4.0);
+        self.flatten(hx - 6.0, hx + 24.0, y, 12.0);
+        self.add(K_HUT, hx - 4.5, y - 1.0, hx + 4.5, y + 5.6);
+        self.spots.push(Spot { x: hx + 13.0, y, r0: hx + 6.5, r1: hx + 20.0 });
+        if deep {
+            wood(self, end - 62.0 + r.range(-6.0, 6.0), r);
+        }
+        self.pick((2 + stage as usize / 2).min(5), r);
+        // In der Klamm sitzt ab Stufe 2 immer jemand, sonst fehlte das Herzstück
+        if deep && !self.spots.iter().any(|s| s.y < 13.0 && s.y > 9.0 && (s.x - gx).abs() < gw) {
+            let s = if r.f() < 0.5 { -1.0 } else { 1.0 };
+            let x = gx + s * (gw - 2.0);
+            let y = self.ground(x);
+            let near = (0..self.spots.len()).min_by(|a, b| (self.spots[*a].x - x).abs().total_cmp(&(self.spots[*b].x - x).abs())).unwrap_or(0);
+            self.spots[near] = Spot { x, y, r0: x.min(x - s * 11.0), r1: x.max(x - s * 11.0) };
+        }
+        self.wind = r.range(1.2, 2.2) * if r.f() < 0.5 { -1.0 } else { 1.0 };
+        self.gust = 1.0 + 0.3 * st;
     }
 
     /// Legt neue Tunnelhindernisse vor dem Spieler an und räumt hinter ihm auf.
