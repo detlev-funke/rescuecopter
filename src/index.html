@@ -31,6 +31,7 @@
     <div class="num" id="airBox"><span>Luft</span><b id="air">100 %</b></div>
     <div class="num"><span>Wind</span><b id="wind">0</b></div>
   </div>
+  <button id="bugBtn" type="button" aria-label="Fehler melden" data-report><svg viewBox="0 0 24 24"><path d="M8 9a4 4 0 0 1 8 0M7 9h10v6a5 5 0 0 1-10 0zM12 10v10M3 8l4 2M21 8l-4 2M3 14h4M21 14h-4M4 20l4-2M20 20l-4-2"/></svg></button>
   <button id="pauseBtn" type="button" aria-label="Pause"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg></button>
   <div id="arrow"><svg viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></svg><span></span></div>
   <p id="tip" hidden></p>
@@ -45,6 +46,7 @@
     <nav>
       <button type="button" data-go="coop">Zu zweit</button>
       <button type="button" data-go="settings">Einstellungen</button>
+      <button type="button" data-report>Fehler melden</button>
     </nav>
   </section>
   <section class="brief">
@@ -96,9 +98,23 @@
   <div class="row wrap">
     <button type="button" class="go" id="resume">Weiter</button>
     <button type="button" class="go alt" id="toSettings">Einstellungen</button>
+    <button type="button" class="go alt" data-report>Fehler melden</button>
     <button type="button" class="plain" id="quit">Zum Menü</button>
   </div>
 </div></div>
+
+<div id="report" hidden>
+  <div id="repBar" hidden><button type="button" id="repPlay" aria-label="Abspielen"><svg viewBox="0 0 24 24"><path class="p" d="M8 5l11 7-11 7z"/><path class="s" d="M8 5v14M16 5v14"/></svg></button><input type="range" id="repSeek" step="1" aria-label="Stelle im Rückblick"><output id="repTime"></output></div>
+  <div id="repForm">
+    <h2>Fehler melden</h2>
+    <p class="note" id="repIntro"></p>
+    <label>Was lief falsch?<textarea id="repWrong" rows="2" maxlength="2000"></textarea></label>
+    <label>Was hätte passieren sollen?<textarea id="repWant" rows="2" maxlength="2000"></textarea></label>
+    <p class="note" id="repNote" role="alert"></p>
+    <div class="row wrap"><button type="button" class="go" id="repSend" disabled>Senden</button><button type="button" class="plain" id="repCancel">Abbrechen</button></div>
+  </div>
+  <div id="repDone" hidden><h2>Danke!</h2><p id="repDoneText"></p><div class="row"><button type="button" class="go" id="repBack">Zurück</button></div></div>
+</div>
 
 <div id="turn"><p>Dreh dein Handy quer.</p></div>
 <div id="load"><p>Turbine wird vorgewärmt …</p></div>

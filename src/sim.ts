@@ -114,6 +114,12 @@ export class Sim {
       x0: a[i * 4], x1: a[i * 4 + 1], y: a[i * 4 + 2], kind: a[i * 4 + 3],
     }));
   }
+  /** Kompletter Zustand der Simulation, für das Zurückspulen */
+  save() { return new Uint8Array(this.x.memory.buffer).slice(); }
+  load(m: Uint8Array) {
+    new Uint8Array(this.x.memory.buffer).set(m);
+    this.pull(); this.prev.set(this.cur); this.view.set(this.cur);
+  }
   ground(x: number) { return this.x.ground(x); }
   ceiling(x: number) { return this.x.ceiling(x); }
   checksum() { return this.x.checksum() >>> 0; }

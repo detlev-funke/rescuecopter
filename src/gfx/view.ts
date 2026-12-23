@@ -68,6 +68,9 @@ export class View {
     const px = (h * this.renderer.getPixelRatio()) / (2 * Math.tan((this.cam.fov * Math.PI) / 360));
     this.fx.u.px.value = px; this.flakes.u.px.value = px;
   }
+  /** Andere Simulation zeigen (Rückblick im Fehlerbericht) */
+  use(s: Sim) { if (s !== this.sim) { this.sim = s; this.levelV = -1; } }
+  get gfxLevel() { return this.quality; }
   setQuality(q: number) { this.quality = q; this.renderer.shadowMap.enabled = q > 0; this.sun.castShadow = q > 0; this.resize(); }
 
   private fireWall() {

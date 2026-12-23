@@ -17,15 +17,19 @@ const T = 'wasm32-unknown-unknown';
 execFileSync('cargo', ['build', '--release', '--lib', '--target', T], { cwd: join(root, 'sim'), stdio: 'inherit' });
 await rm(out, { recursive: true, force: true });
 await mkdir(join(out, 'fonts'), { recursive: true });
+const wasm = join(root, `sim/target/${T}/release/sim.wasm`);
+const sha = createHash('sha256').update(await readFile(wasm)).digest('hex').slice(0, 10);
+let git = 'ohne-git';
+try { const g = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8' }).trim(); git = g('rev-parse', '--short', 'HEAD') + (g('status', '--porcelain') ? '+' : ''); } catch { /* Quelltext ohne Repository */ }
 await esbuild.build({
   entryPoints: [join(root, 'src/main.ts')], outfile: join(out, 'app.js'), bundle: true, format: 'esm', minify: true, target: 'es2022',
-  define: { PREVIEW: String(preview) }, legalComments: 'linked', logLevel: 'info',
+  define: { PREVIEW: String(preview), BUILD: JSON.stringify(`${git}/${sha}`) }, legalComments: 'linked', logLevel: 'info',
   plugins: [{ name: 'wasm', setup(b) {
     b.onResolve({ filter: /sim\.wasm$/ }, () => ({ path: 'sim.wasm', namespace: 'wasm' }));
     b.onLoad({ filter: /.*/, namespace: 'wasm' }, () => ({ contents: 'export default "sim.wasm"' }));
   } }],
 });
-await cp(join(root, `sim/target/${T}/release/sim.wasm`), join(out, 'sim.wasm'));
+await cp(wasm, join(out, 'sim.wasm'));
 await cp(join(root, 'src/style.css'), join(out, 'style.css'));
 for (const w of [500, 700]) await cp(join(root, `node_modules/@fontsource/barlow-condensed/files/barlow-condensed-latin-${w}-normal.woff2`), join(out, `fonts/bc-${w}.woff2`));
 let html = await readFile(join(root, 'src/index.html'), 'utf8');

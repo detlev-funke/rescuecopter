@@ -3,6 +3,7 @@ import { BTN, C, Ev, H, idle, Kind, Mission, Mode, O_EV, O_PEOPLE, PAD_BASE, PEO
 import { View } from './gfx/view';
 import { Controls, type Role, type Steer } from './input';
 import { Sound } from './audio';
+import { Reporter } from './report';
 import { drawQR, Link, Lockstep, openCamera, scan, type StartMsg } from './net';
 
 declare const PREVIEW: boolean;
@@ -31,7 +32,7 @@ try { Object.assign(store, JSON.parse(localStorage.getItem('rescuecopter') ?? '{
 const save = () => { try { localStorage.setItem('rescuecopter', JSON.stringify(store)); } catch { /* egal */ } };
 
 // ---------- Spielzustand ----------
-let sim: Sim, view: View;
+let sim: Sim, view: View, reporter: Reporter;
 const sound = new Sound();
 let playing = false, paused = false, mission: number = Mission.School, stage = 1, mode: number = Mode.Solo, coopMode: number = Mode.Duo;
 let pads: Controls[] = [];
@@ -78,7 +79,7 @@ function setPads(roles: [Role, 0 | 1][]) {
 }
 function begin(m: number, st: number, md: number, seed: number) {
   mission = m; stage = st; mode = md; playing = true; paused = false; acc = 0; newBest = false; lastPhase = 0; view.menu = 0;
-  sim.start(m, st, md, seed);
+  sim.start(m, st, md, seed); reporter.begin(m, st, md, seed);
   const r = ROLES[md];
   if (md === Mode.Solo) { setPads([[r[0], 0]]); view.focus = 'heli0'; }
   else if (link) { setPads([[r[me], me as 0 | 1]]); view.focus = me === 0 ? 'heli0' : md === Mode.Duo ? 'heli1' : md === Mode.Runner ? 'runner' : 'heli0'; }
@@ -120,9 +121,9 @@ function tick(): boolean {
   } else {
     a = pads[0]?.read() ?? idle(); b = pads[1]?.read() ?? idle();
   }
-  sim.step(a, b);
+  sim.step(a, b); reporter.flight!.push(a, b);
   lock?.after(() => sim.checksum());
-  view.events();
+  if (!reporter.open) view.events();
   for (let i = 0; i < sim.cur[H.events]; i++) event(sim.cur[O_EV + i * 4], sim.cur[O_EV + i * 4 + 3]);
   phase();
   return true;
@@ -251,7 +252,7 @@ function arrow(i: number, on: boolean) {
 
 function frame(now: number) {
   requestAnimationFrame(frame);
-  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  const was = last, dt = Math.min(0.1, (now - last) / 1000); last = now;
   const run = playing ? !paused || !!link : true;
   if (run) {
     acc = Math.min(acc + dt, 0.15);
@@ -262,6 +263,8 @@ function frame(now: number) {
     }
     sim.interpolate(Math.min(1, acc * 60));
   }
+  if (reporter.open) { view.render(reporter.frame(dt)); return; }
+  if (playing && run) reporter.frameTime(now - was);
   view.render(run ? dt : 0);
   if (playing) hud();
 }
@@ -343,7 +346,14 @@ function drawCoop() {
   show('coopJoin', net);
   $('coopNote').textContent = net ? 'Zwei Handys verbinden sich direkt über WLAN oder Hotspot, ganz ohne Internet-Server. Bluetooth geht im Browser leider nicht.' : 'Hier teilt ihr euch einen Bildschirm: links Pilot, rechts Partner. Zwei Handys verbinden geht nur in der installierten Version.';
 }
+/** Fehler melden: erst das Bild sichern, dann anhalten und den Rückblick öffnen */
+function report() {
+  reporter.capture();
+  if (playing && !paused && !isOver) pause(true, 'Pause', link ? 'Das Spiel läuft auf dem anderen Handy weiter.' : '');
+  void reporter.show();
+}
 function bind() {
+  document.querySelectorAll<HTMLElement>('[data-report]').forEach((b) => (b.onclick = report));
   $('play').onclick = () => begin(mission, stage, Mode.Solo, 1);
   $('stageDown').onclick = () => { stage--; attract(); drawMenu(); };
   $('stageUp').onclick = () => { stage++; attract(); drawMenu(); };
@@ -363,13 +373,13 @@ function bind() {
   seg('setSteer', () => store.steer, (v) => { store.steer = v as Steer; if (playing) { const r = ROLES[mode]; setPads(mode === Mode.Solo ? [[r[0], 0]] : link ? [[r[me], me as 0 | 1]] : [[r[0], 0], [r[1], 1]]); } });
   seg('setSound', () => (store.sound ? '1' : '0'), (v) => { store.sound = v === '1'; sound.set(store.sound); });
   seg('setGfx', () => store.gfx, (v) => { store.gfx = v; applyGfx(); });
-  addEventListener('keydown', (e) => { if (e.code === 'Escape' && playing && !isOver) pause(!paused); });
+  addEventListener('keydown', (e) => { if (e.code === 'Escape' && !reporter.open && playing && !isOver) pause(!paused); });
   addEventListener('resize', () => view.resize());
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { if (playing && !link && !paused && !isOver) pause(true); sound.suspend(true); }
     else { last = performance.now(); if (!paused || link) sound.suspend(false); if (playing) wake(); }
   });
-  addEventListener('contextmenu', (e) => e.preventDefault());
+  addEventListener('contextmenu', (e) => { if (!(e.target as HTMLElement).matches?.('input,textarea')) e.preventDefault(); });
   document.addEventListener('gesturestart', (e) => e.preventDefault());
 }
 
@@ -382,8 +392,9 @@ async function boot() {
   sim = await Sim.load(bytes);
   sim.start(mission, 1, Mode.Solo, 1);
   view = new View($<HTMLCanvasElement>('c'), sim);
+  reporter = new Reporter(view, sim, bytes, () => ({ steer: store.steer, coop: link ? `zwei Geräte, Spieler ${me + 1}` : mode ? 'ein Gerät' : '' }), () => { last = performance.now(); });
   applyGfx(); bind(); attract(); drawMenu();
-  Object.assign(window, { rescuecopter: { sim, view, begin, state: () => ({ playing, paused, mission, mode, linked: !!link }) } });
+  Object.assign(window, { rescuecopter: { sim, view, begin, reporter, state: () => ({ playing, paused, mission, mode, linked: !!link }) } });
   last = performance.now(); requestAnimationFrame(frame);
   $('load').remove();
   const j = location.hash.match(/#j=([\w-]+)/);

@@ -40,4 +40,22 @@ npm test        # Physik- und Spieltests, ein Autopilot fliegt die Stufen durch
 - `src/sim.ts` – Brücke zur Simulation. Die Offsets müssen zu `sim/src/lib.rs` passen.
 - `src/net.ts` – Koop über zwei Geräte: Es werden nur Eingaben übertragen, beide Seiten rechnen dasselbe Spiel.
 
+## Fehler melden
+
+Der Käfer-Knopf im Flug (auch in Pause und Menü) hält das Spiel an, zeigt die letzten 30 Sekunden zum Zurückspulen
+und fragt: Was lief falsch? Was hätte passieren sollen? In der Claude-Vorschau landet der Bericht in der Datenbank der
+Seite und als Kommentar bei Claude, in der installierten App wird er als Datei geteilt oder heruntergeladen.
+
+Die Simulation ist deterministisch. Der Bericht enthält darum nur Startwerte und Eingaben des ganzen Flugs, dazu
+Berührungen, Bildraten, Skriptfehler, Gerätedaten und ein Bild. Nachspielen:
+
+```sh
+node scripts/replay.mjs bericht.txt --last 10 --every 0.25 --shot bild.jpg
+```
+
+- Vorschau-Berichte: `reports/<id>` (Text, Gerät) und `reports/<id>/parts/data` (Eingaben, Bild) speichern und beide Dateien angeben.
+- `build` im Bericht nennt Commit und Prüfsumme der Simulation. Exakt ist das Nachspielen nur mit genau diesem Stand.
+- Ansehen im Spiel: in der Konsole `rescuecopter.reporter.load(bericht.flight)`.
+- Aufzeichnung und Rückspulen: `src/flight.ts`, Oberfläche und Versand: `src/report.ts`.
+
 Schrift: Barlow Condensed (SIL Open Font License 1.1).
