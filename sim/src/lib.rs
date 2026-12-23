@@ -77,7 +77,9 @@ pub extern "C" fn step(c0: i32, s0: i32, a0: i32, b0: u32, c1: i32, s1: i32, a1:
 /// Prüfsumme des Zustands, um Abweichungen zwischen Koop-Geräten zu bemerken.
 #[no_mangle]
 pub extern "C" fn checksum() -> u32 {
-    let g = game();
+    digest(game())
+}
+pub fn digest(g: &Game) -> u32 {
     let mut h: u32 = 2166136261;
     let mut mix = |v: f32| h = (h ^ v.to_bits()).wrapping_mul(16777619);
     for c in &g.h {

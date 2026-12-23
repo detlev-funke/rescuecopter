@@ -261,6 +261,9 @@ impl Heli {
             }
         }
     }
+    pub fn leg_on(&self, side: f32) -> bool {
+        self.dmg.leg_t[self.facing(side)] < 0.01
+    }
     pub fn leg_free(&mut self, side: f32, dt: f32) {
         let k = self.facing(side);
         self.dmg.leg_t[k] += dt;
@@ -311,7 +314,9 @@ impl Heli {
                     n += 1;
                 }
             };
-            let g = w.ground(px);
+            // Gelände und Decke ändern sich langsam: dafür genügen die Blattspitzen und zwei Punkte innen
+            let coarse = blade && !matches!(i - BODY.len(), 0 | 1 | 6 | 7);
+            let g = if coarse { f32::MIN } else { w.ground(px) };
             if py - g < rad * 3.0 {
                 let s = w.slope(px);
                 let l = (1.0 + s * s).sqrt();
@@ -320,7 +325,7 @@ impl Heli {
                     add(-s / l, 1.0 / l, pen, (0.0, 0.0));
                 }
             }
-            let top = if tunnel { w.ceiling(px) } else { f32::MAX };
+            let top = if tunnel && !coarse { w.ceiling(px) } else { f32::MAX };
             if tunnel && top - py < rad * 3.0 {
                 let s = (w.ceiling(px + 0.7) - w.ceiling(px - 0.7)) / 1.4;
                 let l = (1.0 + s * s).sqrt();
@@ -344,7 +349,7 @@ impl Heli {
                 // Mittelpunkt im Kasten: auf dem kürzesten Weg hinaus, aber nicht in den Boden oder in die Decke
                 let mut best = (px - x0, -1.0, 0.0);
                 for q in [(x1 - px, 1.0, 0.0), (y1 - py, 0.0, 1.0), (py - y0, 0.0, -1.0)] {
-                    let shut = (q.2 < 0.0 && y0 <= w.ground(px) + 0.5) || (q.2 > 0.0 && y1 >= top - 0.5);
+                    let shut = (q.2 < 0.0 && y0 <= w.ground(px) + 0.5) || (q.2 > 0.0 && y1 >= w.ceiling(px) - 0.5);
                     if q.0 < best.0 && !shut {
                         best = q;
                     }
@@ -560,6 +565,7 @@ impl Heli {
         self.n = (self.n - self.n * 2.5 * dt - 0.1 * dt).max(0.0);
         if self.dmg.still > 0.6 {
             self.dmg.hull_t = 0.0;
+            (self.vx, self.vy, self.om) = (0.0, 0.0, 0.0);
             return;
         }
         let m = self.mass();

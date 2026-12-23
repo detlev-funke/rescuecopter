@@ -192,7 +192,7 @@ impl Heli {
             self.n -= self.n * 0.05 * dt;
         }
         // Beim Hochlaufen begrenzt der Anlasser das Tempo
-        self.n = clamp(self.n, 0.0, 1.05);
+        self.n = if self.dmg.gone { 0.0 } else { clamp(self.n, 0.0, 1.05) };
         if !endless_fuel && self.engine {
             self.fuel = (self.fuel - self.power.max(0.25) * dt / 280.0).max(0.0);
         }
@@ -257,7 +257,9 @@ impl Heli {
             }
             for b in &w.solids {
                 let (x0, _, x1, y1) = b.b();
-                if px > x0 && px < x1 && py < y1 && py > y1 - 1.1 && y1 > top {
+                // Nur von oben: Wer seitlich in die Wand rutscht, würde sonst schlagartig aufs Dach geschoben
+                let above = py > y1 - 0.5 && self.leg_on(side) || py - vy * dt > y1 - 0.12;
+                if px > x0 && px < x1 && py < y1 && above && y1 > top {
                     top = y1;
                     nrm = (0.0, 1.0);
                     on = Some(b);
@@ -281,7 +283,9 @@ impl Heli {
             self.leg_hit(side, vn, vt, px, py, dt);
             let pen = ((top - py) * nrm.1).min(0.5);
             let fnn = (pen * 150_000.0 - vn * 13_000.0).max(0.0);
-            let ft = -clamp(vt * 6_000.0, -0.8 * fnn, 0.8 * fnn);
+            // Ohne Rotor oder Triebwerk hält er auch am Hang fest, statt langsam wegzurutschen
+            let grip = if self.dmg.gone || self.dmg.dead_engine() { 40_000.0 } else { 6_000.0 };
+            let ft = -clamp(vt * grip, -0.8 * fnn, 0.8 * fnn);
             let (cx, cy) = (nrm.0 * fnn + nrm.1 * ft, nrm.1 * fnn - nrm.0 * ft);
             fx += cx;
             fy += cy;
