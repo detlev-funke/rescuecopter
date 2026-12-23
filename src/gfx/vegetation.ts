@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { H, Mission, type Pad, type Sim } from '../sim';
 import { ATLAS, flora, floraTexture, rng, shadeAt, SPR, type Flora, type Model, type Rect } from './flora';
 import { shared, surface } from './materials';
+import { BOULDERS, boulderGeometry } from './rocks';
 import { fbm2, noise2 } from './noise';
 import { MOODS } from './sky';
 import type { Terrain } from './terrain';
@@ -475,17 +476,16 @@ export class Vegetation {
     }
   }
   dispose() {
-    this.group.traverse((c) => { const m = c as THREE.Mesh; if (m.isMesh) m.geometry.dispose(); });
+    this.group.traverse((c) => { const m = c as THREE.Mesh; if (m.isMesh && !m.userData.shared) m.geometry.dispose(); });
     for (const m of [...Object.values(this.mats), ...Object.values(this.depth)]) m?.dispose();
     this.atlas?.dispose();
   }
 
   /** Lose Felsbrocken abseits der Spielebene, damit Hänge und Ufer nicht glatt wirken */
   private boulders(m: number) {
-    const g = new THREE.SphereGeometry(1, 8, 6), p = g.attributes.position;
-    for (let i = 0; i < p.count; i++) { const j = 0.72 + fbm2(p.getX(i) * 1.9 + 3, p.getY(i) * 1.9 + p.getZ(i) * 1.3, 17, 3) * 0.6; p.setXYZ(i, p.getX(i) * j, p.getY(i) * j * 0.72, p.getZ(i) * j); }
-    g.computeVertexNormals();
-    const n = 420, im = new THREE.InstancedMesh(g, this.mRock, n), o = new THREE.Object3D(), w = this.sim.cur[H.water], x1 = this.sim.cur[H.x1];
+    const n = 420, o = new THREE.Object3D(), w = this.sim.cur[H.water], x1 = this.sim.cur[H.x1];
+    // je Form zwei Feinheiten: große Brocken mit mehr Dreiecken. Die Formen gehören rocks.ts und überleben die Mission.
+    const ims = Array.from({ length: BOULDERS * 2 }, (_, v) => new THREE.InstancedMesh(boulderGeometry(v % BOULDERS, v < BOULDERS ? 0 : 1), this.mRock, n)), cnt = ims.map(() => 0);
     let k = 0;
     for (let i = 0; i < n * 6 && k < n; i++) {
       const x = -230 + Math.random() * (x1 + 460), z = Math.random() < 0.2 ? 9 + Math.random() * 22 : -9 - Math.pow(Math.random(), 1.6) * 170;
@@ -494,9 +494,8 @@ export class Vegetation {
       if (y < w + 0.2 || noise2(x * 0.05, z * 0.05, 23) < 0.5) continue;
       const sc = 0.35 + Math.pow(Math.random(), 2.2) * (m === Mission.Everest ? 3.4 : 2.4);
       o.position.set(x, y - sc * 0.25, z); o.rotation.set(Math.random() * 0.6, Math.random() * 6, Math.random() * 0.6); o.scale.set(sc * (0.8 + Math.random() * 0.6), sc, sc * (0.8 + Math.random() * 0.6)); o.updateMatrix();
-      im.setMatrixAt(k++, o.matrix);
+      const v = (k++ % BOULDERS) + (sc > 1.2 ? BOULDERS : 0); ims[v].setMatrixAt(cnt[v]++, o.matrix);
     }
-    im.count = k; im.castShadow = true; im.receiveShadow = true; im.frustumCulled = false;
-    this.group.add(im);
+    ims.forEach((im, v) => { im.count = cnt[v]; im.castShadow = true; im.receiveShadow = true; im.frustumCulled = false; im.userData.shared = true; this.group.add(im); });
   }
 }
