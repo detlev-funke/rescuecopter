@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { C, Ev, H, Kind, Mission, Mode, NODES, O_EV, O_GUNS, O_JETS, O_PEOPLE, O_ROPE, O_SHOTS, PEOPLE_STRIDE, Phase, St, type Sim } from '../sim';
+import { C, Ev, H, HELI_STRIDE, Kind, Mission, Mode, NODES, O_EV, O_GUNS, O_HELI, O_JETS, O_PEOPLE, O_ROPE, O_SHOTS, PEOPLE_STRIDE, Phase, St, type Sim } from '../sim';
 import { Flakes, Particles } from './particles';
-import { glow, glowTexture, Helicopter, LIVERIES } from './helicopter';
+import { glow, glowTexture, Helicopter, LIVERIES, SKID_X, SKID_Y } from './helicopter';
 import { Level } from './level';
 import { initShared, plain, shared } from './materials';
 import { MOODS, Sky } from './sky';
@@ -263,6 +263,7 @@ export class View {
         continue;
       }
       m.update(g(C.x), g(C.y), g(C.th), g(C.yaw), g(C.n), t, dt, g(C.health));
+      this.settle(i);
       if (this.ropes[i].visible) this.rope(i, g(C.rope), g(C.hang) >= 0);
       const low = g(C.agl);
       if (puff && low < 13 && g(C.n) > 0.55 && this.mission !== Mission.City) {
@@ -315,6 +316,19 @@ export class View {
     this.adapt(dt);
   }
 
+  /** Wie tief stünden die Kufen im Boden? Um so viel federt das Gestell sichtbar ein. */
+  private settle(i: number) {
+    const { sim } = this, b = O_HELI + i * HELI_STRIDE, c = sim.cur, x = sim.heli(i, C.x), y = sim.heli(i, C.y), th = sim.heli(i, C.th);
+    if (c[b + C.agl] > 1) { this.helis[i].settle(0, 0); return; }
+    // Auf Dächern und Felsen gilt deren ebene Oberkante, sonst das Gelände unter jedem Kufenende
+    const surf = c[b + C.y] + SKID_Y - c[b + C.agl], roof = surf > sim.ground(x) + 0.3;
+    const sink = (s: number) => {
+      const px = x + s * Math.cos(th) + SKID_Y * Math.sin(th), py = y - s * Math.sin(th) + SKID_Y * Math.cos(th);
+      return Math.min(0.5, Math.max(0, (roof ? surf : sim.ground(px)) + 0.03 - py));
+    };
+    const l = sink(-SKID_X), r = sink(SKID_X), mid = Math.max(0, sink(0) - (l + r) / 2), right = sim.heli(i, C.yaw) > 0;
+    this.helis[i].settle((right ? r : l) + mid, (right ? l : r) + mid);
+  }
   private rope(i: number, l: number, loaded: boolean) {
     const v = this.sim.view, b = O_ROPE + i * NODES * 2, a = this.ropes[i].geometry.attributes.position as THREE.BufferAttribute;
     const w = 0.075;

@@ -127,6 +127,9 @@ export function glow(color: number, size: number) {
   return s;
 }
 
+/** Aufstandspunkte der Kufen, wie in sim/src/heli.rs */
+export const SKID_X = 1.55, SKID_Y = -1.75;
+
 export class Helicopter {
   readonly root = new THREE.Group();
   readonly spot: THREE.SpotLight;
@@ -139,6 +142,7 @@ export class Helicopter {
   private strobe = glow(0xffffff, 2.6);
   private cone: THREE.Mesh;
   private angle = 0;
+  private skids: THREE.Mesh;
 
   constructor(l: Livery, night: boolean, shadowSpot = false) {
     const { map, orm } = paint(l);
@@ -173,7 +177,7 @@ export class Helicopter {
     const skids: THREE.BufferGeometry[] = [];
     for (const z of [1.12, -1.12]) skids.push(tube([[2.0, -1.42, z], [1.72, -1.66, z], [1.2, -1.69, z], [0, -1.69, z], [-1.7, -1.69, z]], 0.06));
     for (const x of [0.85, -0.85]) skids.push(tube([[x, -1.69, 1.12], [x, -1.3, 0.92], [x, -0.92, 0.4], [x, -0.92, -0.4], [x, -1.3, -0.92], [x, -1.69, -1.12]], 0.05));
-    add(mergeGeometries(skids)!, dark);
+    this.skids = add(mergeGeometries(skids)!, dark);
 
     // Mast, Rotorkopf, Auspuff, Winde, Suchscheinwerfer
     add(mergeGeometries([
@@ -240,6 +244,11 @@ export class Helicopter {
     this.yawG.add(this.cone);
   }
 
+  /** Kufengestell federt ein: Anhebung vorn und hinten (in Blickrichtung), damit es auf dem Boden aufliegt */
+  settle(front: number, rear: number) {
+    this.skids.position.y = (front + rear) / 2;
+    this.skids.rotation.z = Math.atan2(front - rear, 2 * SKID_X);
+  }
   update(x: number, y: number, th: number, yaw: number, n: number, t: number, dt: number, health: number) {
     this.root.position.set(x, y, 0);
     this.root.rotation.z = -th;

@@ -138,8 +138,16 @@ export class Level {
     const s = glow(color, size); s.position.set(x, y, z); parent.add(s); this.blink.push(s); return s;
   }
 
-  /** Höhe des Geländes abseits der Spielebene */
+  /** Höhe des Geländes; hinter Landeplätzen eben, damit keine Böschung die Markierung verdeckt */
   private height(m: number, x: number, z: number) {
+    let y = this.raw(m, x, z);
+    if (z < -4) for (const p of this.pads) {
+      const k = THREE.MathUtils.smoothstep(Math.max(p.x0 - x, x - p.x1), 1, 10), q = THREE.MathUtils.smoothstep(-z, 15, 28);
+      y += (p.y - y) * (1 - k) * (1 - q);
+    }
+    return y;
+  }
+  private raw(m: number, x: number, z: number) {
     const g = this.sim.ground(x);
     if (z >= ZF) return g - Math.pow(z - ZF, 1.12) * 0.62 + (noise2(x * 0.14, z * 0.2, 3) - 0.5) * Math.min(3, (z - ZF) * 0.3);
     if (z > -4) return g;
@@ -185,8 +193,8 @@ export class Level {
   private pad(p: Pad, m: number) {
     const cx = (p.x0 + p.x1) / 2, r = Math.min((p.x1 - p.x0) / 2, 9), dark = m === Mission.Commando;
     const t = padTexture(p.kind, dark);
-    const d = this.mesh(new THREE.CircleGeometry(r, 48).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ map: t, transparent: true, roughness: 0.85, polygonOffset: true, polygonOffsetFactor: -4, emissive: 0xffffff, emissiveMap: t, emissiveIntensity: dark ? 0.35 : 0.1 }), this.group, false);
-    d.position.set(cx, p.y + 0.06, -1.5);
+    const d = this.mesh(new THREE.CircleGeometry(r, 48).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ map: t, transparent: true, roughness: 0.85, emissive: 0xffffff, emissiveMap: t, emissiveIntensity: dark ? 0.35 : 0.1 }), this.group, false);
+    d.position.set(cx, p.y + 0.02, -1.5);
     const col = p.kind & PAD_BASE ? 0x59ff8a : p.kind & PAD_LZ ? 0xff5533 : 0xffc84a;
     for (let i = 0; i < 9; i++) {
       const a = Math.PI + (i / 8) * Math.PI;
@@ -292,7 +300,7 @@ export class Level {
     this.mesh(box(26, 0.12, 0.3, 0, y + 0.03, 3.2), this.mHazard);
     const t = padTexture(PAD_BASE, false);
     const d = this.mesh(new THREE.CircleGeometry(4, 40).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ map: t, transparent: true, emissive: 0xffffff, emissiveMap: t, emissiveIntensity: 0.4 }), this.group, false);
-    d.position.set(0, y + 0.05, -1.4);
+    d.position.set(0, y + 0.02, -1.4);
   }
   /** Tunnelröhre: vorne aufgeschnitten, damit man hineinsieht */
   private tube(i: number) {
