@@ -196,9 +196,11 @@ void main() {
   // Blendung: Das Lampenglas glitzert auf den Wellen zwischen Hubschrauber und Kamera, auch neben dem Kegel
   #if NUM_SPOT_LIGHTS > 0
     sg = clamp(0.35 / var, 30.0, 2500.0); nv = normalize((viewMatrix * vec4(N, 0.0)).xyz);
+    // Vor der Schleife angelegt: three.js kopiert den Rumpf je Scheinwerfer in denselben Block
+    vec3 lv; float ld;
     #pragma unroll_loop_start
     for (int i = 0; i < NUM_SPOT_LIGHTS; i++) {
-      getSpotLightInfo(spotLights[i], pv, il); vec3 lv = spotLights[i].position - pv; float ld = length(lv); lv /= ld;
+      getSpotLightInfo(spotLights[i], pv, il); lv = spotLights[i].position - pv; ld = length(lv); lv /= ld;
       col += min((il.color + spotLights[i].color * (0.05 / (4.0 + ld))) * pow(max(dot(nv, normalize(lv + vv)), 0.0), sg) * sg * 0.045 * F, vec3(5.0));
     }
     #pragma unroll_loop_end
