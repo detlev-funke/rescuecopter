@@ -352,7 +352,7 @@ export class Level {
     }
   }
   dispose() {
-    this.lake?.dispose(); this.flora?.atlas?.dispose();
+    this.terrain?.dispose(); this.lake?.dispose(); this.flora?.atlas?.dispose();
     this.group.traverse((c) => { const m = c as THREE.Mesh; if (m.isMesh) m.geometry.dispose(); });
   }
 }
