@@ -28,9 +28,11 @@
   <div class="dials">
     <div class="dial" id="dRotor"><span>Rotor</span><i><b></b></i></div>
     <div class="dial" id="dFuel"><span>Sprit</span><i><b></b></i></div>
+    <div class="dial" id="dHeat" hidden><span>Peilung</span><i><b></b></i></div>
     <div class="dial" id="dHull"><span>Zelle</span><i><b></b></i></div>
     <div class="num"><span>Höhe</span><b id="alt">0 m</b></div>
     <div class="num" id="airBox"><span>Luft</span><b id="air">100 %</b></div>
+    <div class="num" id="stormBox" hidden><span>Sturm in</span><b id="storm">0:00</b></div>
     <div class="num"><span>Wind</span><b id="wind">0</b></div>
   </div>
   <button id="bugBtn" type="button" aria-label="Fehler melden" data-report><svg viewBox="0 0 24 24"><path d="M8 9a4 4 0 0 1 8 0M7 9h10v6a5 5 0 0 1-10 0zM12 10v10M3 8l4 2M21 8l-4 2M3 14h4M21 14h-4M4 20l4-2M20 20l-4-2"/></svg></button>
@@ -115,7 +117,7 @@
     <div class="set"><span>Links/rechts</span><div class="seg" id="setSteer"><button type="button" data-v="keys">Tasten</button><button type="button" data-v="slider">Analoger Regler</button></div></div>
     <div class="set"><span>Grafik</span><div class="seg" id="setGfx"><button type="button" data-v="auto">Automatisch</button><button type="button" data-v="2">Hoch</button><button type="button" data-v="0">Sparsam</button></div></div>
     <div class="set"><span>Wetter</span><div class="seg" id="setWx"><button type="button" data-v="auto">Wie es kommt</button><button type="button" data-v="clear">Klar</button><button type="button" data-v="cloudy">Wolken</button><button type="button" data-v="rain">Regen</button><button type="button" data-v="storm">Gewitter</button><button type="button" data-v="fog">Nebel</button></div></div>
-    <p class="note">Tastatur: W/S oder ↑/↓ Schub, A/D oder ←/→ neigen, Leertaste oder Enter Seil, Q oder J Kampfjets, Esc Pause.</p>
+    <p class="note">Tastatur: W/S oder ↑/↓ Schub, A/D oder ←/→ neigen, Leertaste oder Enter Seil, L oder K Licht, Q oder J Kampfjets, Esc Pause.</p>
     <p class="note" id="version"></p>
   </div>
   <div class="foot"><button type="button" class="go" data-back>Fertig</button></div>

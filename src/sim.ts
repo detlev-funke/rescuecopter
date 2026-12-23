@@ -7,12 +7,16 @@ export const H = {
   helis: 26, runner: 27, dist: 28, objKind: 29, objX: 30, objY: 31, troops: 32, storm: 33, top: 34, seed: 35,
   /** Dramaturgie: Person mit Frist (−1 niemand, −2 Heimflug), Restzeit, Gesamtzeit, Störung, Zielzeit, Ziele als Bits */
   dueWho: 44, dueLeft: 45, dueMax: 46, trouble: 47, par: 48, goals: 49,
+  /** Nachtsuche: Gefundene, Sekunden bis zum Sturm, Peilung 0..1, Sturmfront 0..1. objKind 4: Suchgebiet, objY ist dann seine halbe Breite */
+  found: 36, clock: 37, heat: 38, front: 39,
 } as const;
 
 export const C = {
   x: 0, y: 1, vx: 2, vy: 3, th: 4, yaw: 5, n: 6, n1: 7, col: 8, fuel: 9, health: 10, rope: 11,
   cabin: 12, hang: 13, landed: 14, alive: 15, hover: 16, rho: 17, agl: 18, thrust: 19, power: 20,
   engine: 21, vrs: 22, ropeOut: 23, dir: 24, contacts: 25,
+  /** Scheinwerfer an, Richtung des Kegels in der Welt (0 rechts, -PI/2 unten) */
+  light: 29, beam: 30,
 } as const;
 
 export const O_HELI = 64, HELI_STRIDE = 32, O_ROPE = 128, NODES = 14;
@@ -24,23 +28,29 @@ export const O_EV = O_JETS + MAX_JETS * 5;
 export const OUT_LEN = O_EV + 32 * 4;
 const SOLID_STRIDE = 10, MAX_SOLIDS = 128;
 
-export const enum Mission { School, City, Everest, Tunnel, Commando }
+export const enum Mission { School, City, Everest, Tunnel, Commando, Search }
 export const enum Mode { Solo, Duo, Runner, Winch }
 export const enum Phase { Fly = 1, Clear, Crash, Over }
 export const enum K {
   Building, Hospital, CraneMast, CraneJib, Load, Antenna, Bridge, RoofBox, Pillar, Piston, Bunker, Scaffold, Rock, Ice,
+  Overhang, Hut, Tree,
 }
 export const PAD_BASE = 1, PAD_FUEL = 2, PAD_LZ = 4;
-export const enum St { Wait, Hang = 2, Aboard, Walk, Gone, Chute, Hurt = 8, Deploy, Hidden }
+export const enum St { Wait, Hang = 2, Aboard, Walk, Gone, Chute, Hurt = 8, Deploy, Hidden, Lost }
 export const enum Kind { Civil, Troop, Runner }
 export const enum Ev {
   Crash = 1, Grab, Aboard, Saved, Fell, Refuel, Near, Soft, Shot, Hit, Jet, Boom, Gun, Drop, Clear, Life, Touch, Jump, Secure, Storm,
+  Found = 25, Clue, Beep, Flare,
   Window = 29, InTime, Late, Event,
 }
 /** Werte zu Ev.Window und Ev.Event, siehe sim/src/drama.rs */
 export const enum Due { Medic = 1, Rock, Home }
 export const enum Trouble { Call = 1, Gust, Rock, Pad, Fall = 13, Open }
-export const BTN = { rope: 1, jets: 2, jump: 4, again: 8 } as const;
+/** Spuren der Nachtsuche; ab Deer führen sie in die Irre */
+export const enum Q { None, Torch, Vest, Tent, Pack, Prints, Branch, Fire, Flare, Deer = 10, Crow, Camp }
+export interface Clue { kind: Q; x: number; y: number; on: boolean; t: number; who: number; dir: number; seen: number }
+const CLUE_STRIDE = 8, MAX_CLUES = 24;
+export const BTN = { rope: 1, jets: 2, jump: 4, again: 8, light: 16 } as const;
 
 /** Eingaben eines Spielers, so wie sie auch übers Netz gehen. */
 export interface PadInput { col: number; cyc: number; aux: number; btn: number }
@@ -55,8 +65,8 @@ interface Exports {
   memory: WebAssembly.Memory;
   init(m: number, stage: number, mode: number, seed: number): void;
   step(...a: number[]): void;
-  out_ptr(): number; solids_ptr(): number; pads_ptr(): number;
-  ground(x: number): number; ceiling(x: number): number; checksum(): number;
+  out_ptr(): number; solids_ptr(): number; pads_ptr(): number; clues_ptr(): number;
+  ground(x: number): number; ceiling(x: number): number; ray(x: number, y: number, a: number, max: number): number; checksum(): number;
 }
 
 export class Sim {
@@ -91,7 +101,7 @@ export class Sim {
     view.set(cur);
     for (let i = O_HELI; i < O_HELI + 2 * HELI_STRIDE; i++) {
       const k = (i - O_HELI) % HELI_STRIDE;
-      if (k <= C.col || k === C.rope) view[i] = prev[i] + (cur[i] - prev[i]) * t;
+      if (k <= C.col || k === C.rope || k === C.beam) view[i] = prev[i] + (cur[i] - prev[i]) * t;
     }
     for (let i = O_ROPE; i < O_PEOPLE; i++) view[i] = prev[i] + (cur[i] - prev[i]) * t;
     for (let p = 0; p < cur[H.people]; p++) {
@@ -120,6 +130,11 @@ export class Sim {
       x0: a[i * 4], x1: a[i * 4 + 1], y: a[i * 4 + 2], kind: a[i * 4 + 3],
     }));
   }
+  clues(): Clue[] {
+    const a = new Float32Array(this.x.memory.buffer, this.x.clues_ptr(), MAX_CLUES * CLUE_STRIDE), r: Clue[] = [];
+    for (let o = 0; o < a.length && a[o] > 0; o += CLUE_STRIDE) r.push({ kind: a[o], x: a[o + 1], y: a[o + 2], on: a[o + 3] > 0, t: a[o + 4], who: a[o + 5], dir: a[o + 6], seen: a[o + 7] });
+    return r;
+  }
   /** Kompletter Zustand der Simulation, für das Zurückspulen */
   save() { return new Uint8Array(this.x.memory.buffer).slice(); }
   load(m: Uint8Array) {
@@ -128,6 +143,8 @@ export class Sim {
   }
   ground(x: number) { return this.x.ground(x); }
   ceiling(x: number) { return this.x.ceiling(x); }
+  /** Freie Sicht von (x, y) in Richtung a, höchstens max Meter */
+  ray(x: number, y: number, a: number, max: number) { return this.x.ray(x, y, a, max); }
   checksum() { return this.x.checksum() >>> 0; }
   heli(i: number, f: number) { return this.view[O_HELI + i * HELI_STRIDE + f]; }
 }

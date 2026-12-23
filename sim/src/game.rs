@@ -2,6 +2,7 @@
 use crate::drama::Drama;
 use crate::heli::*;
 use crate::math::*;
+use crate::search::*;
 use crate::world::*;
 
 pub const DT: f32 = 1.0 / 60.0;
@@ -16,6 +17,7 @@ pub const BTN_ROPE: u32 = 1;
 pub const BTN_JETS: u32 = 2;
 pub const BTN_JUMP: u32 = 4;
 pub const BTN_AGAIN: u32 = 8;
+pub const BTN_LIGHT: u32 = 16;
 
 pub const PH_FLY: u32 = 1;
 pub const PH_CLEAR: u32 = 2;
@@ -48,6 +50,11 @@ pub const E_WINDOW: f32 = 29.0;
 pub const E_INTIME: f32 = 30.0;
 pub const E_LATE: f32 = 31.0;
 pub const E_EVENT: f32 = 32.0;
+// Nachtsuche: Person gefunden, Spur entdeckt (Wert: Art), Peilton (Wert: Nähe), Leuchtrakete
+pub const E_FOUND: f32 = 25.0;
+pub const E_CLUE: f32 = 26.0;
+pub const E_BEEP: f32 = 27.0;
+pub const E_FLARE: f32 = 28.0;
 
 pub const S_WAIT: u8 = 0;
 pub const S_HANG: u8 = 2;
@@ -58,6 +65,8 @@ pub const S_CHUTE: u8 = 6;
 pub const S_HURT: u8 = 8;
 pub const S_DEPLOY: u8 = 9;
 pub const S_HIDDEN: u8 = 10;
+/// vermisst: steht irgendwo im Dunkeln, bis ein Scheinwerfer hinzeigt
+pub const S_LOST: u8 = 11;
 
 pub const T_CIVIL: u8 = 0;
 pub const T_TROOP: u8 = 1;
@@ -129,6 +138,8 @@ pub struct Game {
     pub level_t: f32,
     pub rng: Rng,
     pub dr: Drama,
+    pub lamps: [Lamp; 2],
+    pub s: Search,
 }
 
 impl Game {
@@ -170,6 +181,8 @@ impl Game {
             level_t: 0.0,
             rng: Rng::new(seed ^ 55),
             dr: Drama::idle(),
+            lamps: [Lamp::new(dark(mission)), Lamp::new(dark(mission))],
+            s: Search::default(),
         };
         g.load();
         g
@@ -240,6 +253,9 @@ impl Game {
         } else {
             self.jets_left = 0;
         }
+        if self.mission == M_SEARCH {
+            self.hide_people();
+        }
         self.total = self.people.iter().filter(|p| p.kind == T_CIVIL).count() as u32;
         if self.mode == MODE_RUNNER {
             self.runner = Some(self.people.len());
@@ -281,6 +297,10 @@ impl Game {
         if self.phase == PH_FLY || self.phase == PH_CLEAR {
             self.run_people(inp, edge);
         }
+        self.aim_lamps(inp, edge);
+        if self.mission == M_SEARCH {
+            self.search();
+        }
         self.war(edge);
         if self.mission == M_TUNNEL {
             self.tunnel();
@@ -293,7 +313,7 @@ impl Game {
                 let civil_left = self.people.iter().any(|p| p.kind == T_CIVIL && p.st != S_GONE && p.st != S_WALK);
                 if self.mission != M_TUNNEL && !civil_left {
                     let f: f32 = self.h.iter().map(|h| h.fuel).sum::<f32>() / nh as f32;
-                    let bonus = 150.0 + (f * 100.0).round() + 50.0 * self.stage as f32 + self.goal_bonus();
+                    let bonus = 150.0 + (f * 100.0).round() + 50.0 * self.stage as f32 + self.goal_bonus() + self.s.clock.round();
                     self.points(bonus);
                     self.phase = PH_CLEAR;
                     self.ptime = 0.0;
@@ -854,7 +874,9 @@ impl Game {
                 let mut tgt = None;
                 for (j, h) in self.h.iter().enumerate() {
                     let d = len(h.x - gx, h.y - gy);
-                    if h.alive && d < 105.0 && h.agl > 1.0 && tgt.map_or(true, |(b, _)| d < b) {
+                    // Ohne Scheinwerfer sieht die Flak den Hubschrauber erst spät
+                    let sight = if self.lamps[j].on { 105.0 } else { 74.0 };
+                    if h.alive && d < sight && h.agl > 1.0 && tgt.map_or(true, |(b, _)| d < b) {
                         tgt = Some((d, j));
                     }
                 }
@@ -957,6 +979,11 @@ impl Game {
                 if let Some(b) = base {
                     o = (2.0, (b.x0 + b.x1) / 2.0, b.y);
                 }
+            }
+        }
+        if self.mission == M_SEARCH && o.0 != 1.0 && civ < CABIN {
+            if let Some(a) = self.search_area() {
+                o = a;
             }
         }
         self.obj = o;

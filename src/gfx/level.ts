@@ -8,9 +8,10 @@ import { fbm2 } from './noise';
 import { Terrain, ZF } from './terrain';
 import { Vegetation } from './vegetation';
 import { Lake } from './water';
+import { hut, overhang, SearchScene, snag } from './search';
 import { glow } from './helicopter';
 
-const KIND: Ground[] = ['alpine', 'street', 'snow', 'tunnel', 'desert'];
+const KIND: Ground[] = ['alpine', 'street', 'snow', 'tunnel', 'desert', 'alpine'];
 
 const range = (a: number, b: number, s: number) => Array.from({ length: Math.ceil((b - a) / s) + 1 }, (_, i) => a + i * s);
 
@@ -84,13 +85,14 @@ export class Level {
   private pads: Pad[];
   /** Gelände, Bewuchs und See; im Tunnel gibt es nichts davon */
   terrain: Terrain | null = null; flora: Vegetation | null = null; lake: Lake | null = null;
+  search: SearchScene | null = null;
 
   constructor(private sim: Sim) {
     const m = (this.mission = sim.cur[H.mission]);
     this.pads = sim.pads();
     this.mGround = groundMaterial(KIND[m]);
     // Lose Brocken aus dem Gestein der jeweiligen Landschaft
-    this.mRock = rockMaterial((['rock', 'rock', 'gneiss', 'tunnel', 'sandstone'] as const)[m]);
+    this.mRock = rockMaterial((['rock', 'rock', 'gneiss', 'tunnel', 'sandstone', 'rock'] as const)[m]);
     this.mHazard = this.hazard();
     if (m !== Mission.Tunnel) {
       const t = (this.terrain = new Terrain(sim, m, this.pads, this.mGround));
@@ -102,6 +104,7 @@ export class Level {
     if (m === Mission.City) this.cityBack();
     if (m === Mission.Everest) this.camps();
     if (m === Mission.Tunnel) this.tunnelPad();
+    if (m === Mission.Search) { this.search = new SearchScene(sim, this.terrain!); this.group.add(this.search.group); }
     this.sync();
   }
 
@@ -121,7 +124,7 @@ export class Level {
   }
 
   private pad(p: Pad, m: number) {
-    const cx = (p.x0 + p.x1) / 2, r = Math.min((p.x1 - p.x0) / 2, 9), dark = m === Mission.Commando;
+    const cx = (p.x0 + p.x1) / 2, r = Math.min((p.x1 - p.x0) / 2, 9), dark = m === Mission.Commando || m === Mission.Search;
     const t = padTexture(p.kind, dark);
     const d = this.mesh(new THREE.CircleGeometry(r, 48).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ map: t, transparent: true, roughness: 0.85, emissive: 0xffffff, emissiveMap: t, emissiveIntensity: dark ? 0.35 : 0.1 }), this.group, false);
     d.position.set(cx, p.y + 0.02, -1.5);
@@ -160,7 +163,7 @@ export class Level {
     this.mesh(g, plain(wall, 0.6, 0.15, { side: THREE.DoubleSide }));
     this.mesh(box(10, 5.6, 0.2, cx + 5, y + 2.7, z + 7.6), plain(0x23282c, 0.7));
     this.mesh(box(9.4, 0.25, 0.1, cx + 5, y + 5.7, z + 7.75), plain(0xffe2a0, 0.5, 0, { emissive: 0xffd080, emissiveIntensity: 1.6 }), this.group, false);
-    if (m === Mission.School) {
+    if (m === Mission.School || m === Mission.Search) {
       this.mesh(box(9, 6, 9, cx - 13, y + 3, z), this.mUnit);
       this.mesh(box(9.6, 2.4, 9.6, cx - 13, y + 7.2, z), plain(0x1d2b33, 0.08, 0.6));
       this.mesh(box(10.4, 0.5, 10.4, cx - 13, y + 8.6, z), this.mRed);
@@ -323,6 +326,9 @@ export class Level {
         this.mesh(box(w + 0.8, 0.7, 24, cx, s.y1 - 0.34, -7.2), this.mConcrete, o);
         break;
       }
+      case K.Overhang: o.add(overhang(s, this.mRock, (x) => this.sim.ground(x))); break;
+      case K.Hut: o.add(hut(s)); break;
+      case K.Tree: o.add(snag(s)); break;
       default: this.mesh(block(s.x0, s.y0, s.x1, s.y1, -3, 3, 0), this.mConcrete, o);
     }
     return o;
@@ -345,6 +351,7 @@ export class Level {
   }
   update(cam: THREE.PerspectiveCamera, t: number, wind: number, quality: number) {
     const camX = cam.position.x;
+    this.search?.update(t);
     this.terrain?.update(cam, quality); this.flora?.update(cam, t, quality);
     setRockQuality(quality);
     if (this.mission === Mission.Tunnel) {

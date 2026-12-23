@@ -96,7 +96,15 @@ void main() {
   #if NUM_HEMI_LIGHTS > 0
     skyC += hemisphereLights[0].skyColor;
   #endif
-  vec3 Es = sunC * sunY * cloudShade(vW), E = Es + skyC;
+  vec3 Es = sunC * sunY * cloudShade(vW), E = Es + skyC, El = vec3(0.0);
+  // Suchscheinwerfer: leuchtet in den Wasserkörper hinein
+  #if NUM_SPOT_LIGHTS > 0
+    vec3 pv = (viewMatrix * vec4(vW, 1.0)).xyz, upV = viewMatrix[1].xyz, nv, vv = normalize(-pv); IncidentLight il; float sg;
+    #pragma unroll_loop_start
+    for (int i = 0; i < NUM_SPOT_LIGHTS; i++) { getSpotLightInfo(spotLights[i], pv, il); El += il.color * max(dot(il.direction, upV), 0.0); }
+    #pragma unroll_loop_end
+    Es += El; E += El;
+  #endif
 
   // ---- Wellen ----
   // fp: Meter je Bildpunkt entlang der Blickrichtung. Was kleiner ist, wird nicht mehr als Welle gezeichnet,
@@ -182,7 +190,21 @@ void main() {
   // Regen zerschlägt die Fläche, der Grund verschwimmt dahinter
   vec3 body = bed * (Es + skyC) * (T * (1.0 - 0.4 * uWx.z) / PI) + vec3(0.005, 0.046, 0.052) * E * ((1.0 - exp(-0.4 * path)) / PI);
 
+  // Schwebeteilchen streuen das Licht zurück: Der Fleck steht hell im Wasser
+  body += vec3(0.012, 0.050, 0.050) * El;
   vec3 col = rc * F + body * (1.0 - F);
+  // Blendung: Das Lampenglas glitzert auf den Wellen zwischen Hubschrauber und Kamera, auch neben dem Kegel
+  #if NUM_SPOT_LIGHTS > 0
+    sg = clamp(0.35 / var, 30.0, 2500.0); nv = normalize((viewMatrix * vec4(N, 0.0)).xyz);
+    // Vor der Schleife angelegt: three.js kopiert den Rumpf je Scheinwerfer in denselben Block
+    vec3 lv; float ld;
+    #pragma unroll_loop_start
+    for (int i = 0; i < NUM_SPOT_LIGHTS; i++) {
+      getSpotLightInfo(spotLights[i], pv, il); lv = spotLights[i].position - pv; ld = length(lv); lv /= ld;
+      col += min((il.color + spotLights[i].color * (0.05 / (4.0 + ld))) * pow(max(dot(nv, normalize(lv + vv)), 0.0), sg) * sg * 0.045 * F, vec3(5.0));
+    }
+    #pragma unroll_loop_end
+  #endif
 
   // ---- Ufersaum ----
   // Die Wasserlinie schwappt mit der Dünung; ein dünner, unterbrochener Schaumrand, bei Wind kräftiger

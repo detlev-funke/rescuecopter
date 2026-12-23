@@ -39,11 +39,11 @@ const FX: Record<number, { gap?: number; play: (s: Sound, v: number) => void }> 
   22: { gap: 0.2, play: (s) => s.burst(760, 420, 0.24, 0.3, 'bandpass') },
   23: { gap: 0.15, play: (s) => { s.burst(1300, 240, 0.14, 0.5); s.tones([196, 185], 0.05, 0.22, 0.16); } },
   24: { gap: 6, play: (s) => s.tones([494, 392], 0.18, 0.26, 0.12, 'triangle', 'radio') },
-  // Suche: 25 gefunden, 26 Spur, 27 Leuchtrakete, 28 frei für Weiteres
-  25: { play: (s) => s.tones([440, 587, 740], 0.1, 0.4, 0.16) },
-  26: { gap: 0.5, play: (s) => s.tones([330, 415], 0.12, 0.3, 0.12) },
-  27: { gap: 0.5, play: (s) => { s.burst(300, 1100, 0.7, 0.22, 'bandpass'); s.burst(240, 70, 0.8, 0.3); } },
-  28: { gap: 0.5, play: (s) => s.tones([392], 0, 0.25, 0.1) },
+  // Nachtsuche: falsche Fährten (ab 10) klingen dumpfer; der Peilton bleibt tief und leise, weil er sich oft wiederholt
+  [Ev.Found]: { play: (s) => s.tones([440, 587, 740], 0.1, 0.4, 0.16) },
+  [Ev.Clue]: { gap: 0.5, play: (s, v) => s.tones(v < 10 ? [330, 415] : [262, 220], 0.12, 0.3, v < 10 ? 0.12 : 0.08) },
+  [Ev.Beep]: { gap: 0.25, play: (s, v) => s.tones([520 + 140 * v], 0, 0.09, 0.05, 'sine') },
+  [Ev.Flare]: { gap: 0.5, play: (s) => { s.burst(300, 1100, 0.7, 0.22, 'bandpass'); s.burst(240, 70, 0.8, 0.3); } },
   // Dramaturgie: Frist läuft, geschafft, verpasst, Störung (13 = der Fels sackt ab)
   [Ev.Window]: { play: (s) => s.tones([392, 494], 0.14, 0.3, 0.12, 'triangle', 'radio') },
   [Ev.InTime]: { play: (s) => s.tones([523, 659, 880], 0.09, 0.36, 0.16) },

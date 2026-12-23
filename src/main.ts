@@ -1,5 +1,5 @@
 import wasmUrl from './sim.wasm';
-import { BTN, C, Due, Ev, H, idle, Kind, Mission, Mode, O_EV, O_PEOPLE, PAD_BASE, PEOPLE_STRIDE, Phase, Sim, St, Trouble, type PadInput } from './sim';
+import { BTN, C, Due, Ev, H, idle, Kind, Mission, Mode, O_EV, O_PEOPLE, PAD_BASE, PEOPLE_STRIDE, Phase, Q, Sim, St, Trouble, type PadInput } from './sim';
 import { View } from './gfx/view';
 import type { Forecast } from './gfx/weather';
 import { Controls, type Role, type Steer } from './input';
@@ -21,6 +21,7 @@ const MISSIONS = [
   { id: Mission.Everest, name: 'Mount Everest', text: 'Je höher, desto dünner die Luft und desto weniger Auftrieb. Dazu Böen und Eistürme.' },
   { id: Mission.Tunnel, name: 'Tunnel', text: 'Reine Geschicklichkeit: immer geradeaus, hinter dir die Feuerwalze.' },
   { id: Mission.Commando, name: 'Kommando', text: 'Bleib unter dem Feuer der Flak, setz das Team am roten Kreuz ab und bring die Geiseln nach Hause. Kampfjets auf Abruf.' },
+  { id: Mission.Search, name: 'Nachtsuche', text: 'Vermisste im dunklen Tal, und ein Sturm zieht auf. Folge den Spuren, leuchte die Leute an und hol sie heim.' },
 ];
 const MODES = [
   { id: Mode.Duo, name: 'Zwei Hubschrauber', text: 'Jeder fliegt selbst, gerettet wird gemeinsam. Nicht berühren!' },
@@ -104,7 +105,7 @@ function begin(m: number, st: number, md: number, seed: number) {
   isOver = false; settled = false; onTime = late = due = 0; store.camp.flights++; save();
   $('hud').classList.toggle('split', pads.length > 1); radio.begin();
   show('hud', true); show('panes', true);
-  show('airBox', m === Mission.Everest); show('dHull', m === Mission.Commando); show('dFuel', m !== Mission.Tunnel);
+  show('airBox', m === Mission.Everest); show('dHull', m === Mission.Commando); show('dFuel', m !== Mission.Tunnel); show('dHeat', m === Mission.Search); show('stormBox', m === Mission.Search);
   sound.unlock(); wake();
   if (matchMedia('(pointer: coarse)').matches && !PREVIEW) {
     document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).then(() => (screen.orientation as unknown as { lock?: (o: string) => Promise<void> }).lock?.('landscape')).catch(() => {});
@@ -142,14 +143,15 @@ function tick(): boolean {
   sim.step(a, b); reporter.flight!.push(a, b);
   lock?.after(() => sim.checksum());
   if (!reporter.open) view.events();
-  for (let i = 0; i < sim.cur[H.events]; i++) event(sim.cur[O_EV + i * 4], sim.cur[O_EV + i * 4 + 3]);
+  for (let i = 0; i < sim.cur[H.events]; i++) event(sim.cur[O_EV + i * 4], sim.cur[O_EV + i * 4 + 3], sim.cur[O_EV + i * 4 + 1]);
   phase();
   // Auswertung erst nach dem Jubel. Zu zweit über zwei Handys läuft der Gleichschritt ungebremst weiter.
   if (!link && !settled && sim.cur[H.phase] === Phase.Clear && sim.cur[H.ptime] > 2) { settled = paused = true; sound.suspend(true); openDebrief(false); }
   return true;
 }
 let nearCount = 0;
-function event(k: number, v: number) {
+const CLUES: Partial<Record<Q, string>> = { [Q.Tent]: 'Ein Zelt', [Q.Pack]: 'Ein Rucksack', [Q.Prints]: 'Fußspuren', [Q.Branch]: 'Abgebrochene Äste', [Q.Fire]: 'Ein Lagerfeuer', [Q.Deer]: 'Nur ein Reh', [Q.Crow]: 'Nur eine Vogelscheuche', [Q.Camp]: 'Altes Lager, niemand da' };
+function event(k: number, v: number, x: number) {
   if (k !== Ev.Shot || Math.random() < 0.8) sound.event(k, v);
   radio.event(k, v, sim.cur[H.runner]);
   const runnerId = sim.cur[H.runner];
@@ -167,6 +169,13 @@ function event(k: number, v: number) {
     case Ev.Jet: toast('Kampfjets im Anflug'); break;
     case Ev.Gun: toast(`Flak ausgeschaltet +${v}`, 'good'); break;
     case Ev.Drop: toast(v ? `Abgesetzt, noch ${v}` : 'Team abgesetzt. In Deckung!'); break;
+    case Ev.Found: toast('Gefunden!', 'good'); break;
+    case Ev.Flare: toast('Eine Leuchtrakete!'); break;
+    case Ev.Clue: {
+      // Echte Spuren zeigen, wohin es weitergeht
+      const c = sim.clues().find((q) => q.kind === v && Math.abs(q.x - x) < 0.5), way = v < Q.Deer && v !== Q.Fire && c ? (c.dir > 0 ? ', weiter nach rechts' : ', weiter nach links') : '';
+      toast(`${CLUES[v as Q] ?? ''}${way}`, v < Q.Deer ? 'good' : ''); break;
+    }
     case Ev.Storm: toast('Geiseln frei! Hol sie ab', 'good'); break;
     case Ev.Clear: toast(`Stufe geschafft +${v}`, 'good'); break;
     case Ev.Window: due = v; toast(v === Due.Home ? 'Alle an Bord, ab nach Hause!' : v === Due.Rock ? (mission === Mission.City ? 'Ein Gerüst gibt nach!' : 'Ein Fels gibt nach!') : 'Notfall: der Pfeil zeigt hin'); break;
@@ -192,6 +201,7 @@ function phase() {
   if (p === Phase.Fly && isOver) { isOver = false; paused = false; show('debrief', false); show('panes', true); }
   if (p === Phase.Fly) { settled = false; onTime = late = due = 0; }
   if (p === Phase.Fly) { for (const c of pads) c.reset(); if (sim.cur[H.stage] > 1 || sim.cur[H.lives] < 3) toast(`Stufe ${sim.cur[H.stage]}`); newBest = false; }
+  if (p === Phase.Crash && mission === Mission.Search && sim.cur[H.clock] <= 0) toast('Der Sturm ist da. Einsatz abgebrochen', 'bad');
   if (p === Phase.Crash && sim.cur[H.lives] > 0) toast(sim.cur[H.lives] === 1 ? 'Noch ein Hubschrauber' : `Noch ${sim.cur[H.lives]} Hubschrauber`, 'bad');
   if (p === Phase.Over) { isOver = true; openDebrief(true); }
 }
@@ -233,6 +243,11 @@ function tip(): string {
   if (sim.cur[H.phase] !== Phase.Fly) return '';
   const touch = matchMedia('(pointer: coarse)').matches;
   if (g(C.n) < 0.85 && g(C.contacts) > 0) return g(C.engine) ? 'Die Turbine läuft hoch …' : touch ? 'Schieb den Schubhebel links ein Stück hoch' : 'Halt W oder ↑, um Schub zu geben';
+  if (mission === Mission.Search) {
+    if (!g(C.light)) return touch ? 'Ohne Licht findest du niemanden' : 'Taste L schaltet den Scheinwerfer ein';
+    if (mode === Mode.Winch && sim.cur[H.time] < 25) return 'Winde: Bei eingeholtem Seil zielst du mit links und rechts den Scheinwerfer';
+    if (mode === Mode.Solo && sim.cur[H.found] === 0 && sim.cur[H.objKind] === 4) return Math.abs(sim.cur[H.objX] - g(C.x)) > sim.cur[H.objY] ? '' : sim.cur[H.time] < 60 ? 'Suchgebiet erreicht. Flieg langsam, im Schweben schwenkt das Licht von selbst' : '';
+  }
   if (mode !== Mode.Solo) return mode === Mode.Runner && sim.cur[H.time] < 25 ? 'Sanitäter: „Sprung“ bringt dich ans ausgefahrene Seil und wieder runter' : '';
   if (mission === Mission.Commando && sim.cur[H.troops] > 0) {
     if (Math.abs(sim.cur[H.objX] - g(C.x)) < 40) return g(C.ropeOut) ? 'Tief über dem roten Kreuz schweben, das Team seilt sich ab' : 'Seil aus!';
@@ -263,7 +278,7 @@ function hud() {
   const c = sim.cur, i = view.focus === 'heli1' ? 1 : 0, g = (f: number) => sim.heli(i, f);
   put('score', mission === Mission.Tunnel ? `${fmt(c[H.dist])} m` : fmt(c[H.score]));
   const lives = '●'.repeat(Math.max(0, c[H.lives] - 1));
-  put('goal', mission === Mission.Tunnel ? '' : mission === Mission.Commando && c[H.troops] > 0 ? `Team an Bord: ${c[H.troops]}` : `Gerettet ${c[H.saved]} von ${c[H.total]}`);
+  put('goal', mission === Mission.Tunnel ? '' : mission === Mission.Commando && c[H.troops] > 0 ? `Team an Bord: ${c[H.troops]}` : mission === Mission.Search ? `${c[H.found]} von ${c[H.total]} gefunden, ${c[H.saved]} gerettet` : `Gerettet ${c[H.saved]} von ${c[H.total]}`);
   put('lives', lives ? `Reserve ${lives}` : '');
   deadline(i);
   if (mission === Mission.Tunnel && c[H.dist] >= SHAFT && !store.camp.done[mission]) { store.camp.done[mission] = true; fresh = true; save(); }
@@ -271,10 +286,11 @@ function hud() {
   const lowN = air && g(C.n) < 0.88, lowF = g(C.fuel) < 0.2 && mission !== Mission.Tunnel;
   dial('dRotor', g(C.n), lowN); dial('dFuel', g(C.fuel), lowF); dial('dHull', g(C.health), g(C.health) < 0.45);
   put('alt', mission === Mission.Everest ? `${fmt(5200 + g(C.y) * 11)} m` : `${fmt(Math.max(0, g(C.agl)))} m`);
+  if (mission === Mission.Search) { const s = Math.ceil(c[H.clock]); put('storm', `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`); $('stormBox').classList.toggle('bad', s < 45); dial('dHeat', c[H.heat], false); }
   put('air', `${Math.round(g(C.rho) * 100)} %`);
   const w = c[H.wind]; put('wind', Math.abs(w) < 0.6 ? 'still' : `${w > 0 ? '→' : '←'} ${fmt(Math.abs(w) * 3.6)}`);
   if (!paused || link) sounds(i, fly, lowN, lowF, w);
-  pads.forEach((p, k) => { const h = mode === Mode.Duo ? (link ? me : k) : 0; p.draw(sim.heli(h, C.hover), sim.heli(h, C.ropeOut) > 0, c[H.jetsLeft]); });
+  pads.forEach((p, k) => { const h = mode === Mode.Duo ? (link ? me : k) : 0; p.draw(sim.heli(h, C.hover), sim.heli(h, C.ropeOut) > 0, c[H.jetsLeft], sim.heli(h, C.light) > 0); });
   const t = tip(); if (cache.get('tip') !== t) { cache.set('tip', t); $('tip').textContent = t; $('tip').hidden = !t; }
   arrow(i, fly);
 }
@@ -309,6 +325,7 @@ function arrow(i: number, on: boolean) {
       const o = O_PEOPLE + p * PEOPLE_STRIDE, d = Math.abs(c[o] - hx);
       if (c[o + 5] === Kind.Civil && (c[o + 4] === St.Wait || c[o + 4] === St.Chute) && d < best) { best = d; kind = 1; x = c[o]; y = c[o + 1]; }
     }
+    if (!kind && c[H.objKind] === 4 && sim.heli(1, C.cabin) === 0) { kind = 4; x = c[H.objX]; y = c[H.objY]; }
     if (!kind) { const b = sim.pads().find((p) => p.kind & PAD_BASE); if (b) { kind = 2; x = (b.x0 + b.x1) / 2; y = b.y; } }
   }
   // Wer eine Frist hat, geht vor, solange noch jemand an Bord passt
@@ -316,6 +333,13 @@ function arrow(i: number, on: boolean) {
   const urgent = due >= 0 && sim.heli(i, C.cabin) < 4 && sim.heli(i, C.hang) < 0 && c[q + 4] !== St.Aboard && c[q + 4] !== St.Hang;
   if (urgent) { kind = 1; x = c[q]; y = c[q + 1]; }
   if (!on || !kind || mission === Mission.Tunnel) { e.style.visibility = 'hidden'; return; }
+  // Suchgebiet: Der Pfeil führt nur bis an den Rand, gesucht wird selbst
+  const area = kind === 4;
+  if (area) {
+    const off = x - sim.heli(i, C.x), half = y;
+    if (Math.abs(off) < half) { e.style.visibility = 'hidden'; return; }
+    x -= Math.sign(off) * half; y = sim.heli(i, C.y) - 2;
+  }
   const p = view.project(x, y + 2), w = innerWidth, h = innerHeight;
   const inside = p.x > 0.06 && p.x < 0.94 && p.y > 0.1 && p.y < 0.96;
   e.style.visibility = inside ? 'hidden' : 'visible';
@@ -325,7 +349,7 @@ function arrow(i: number, on: boolean) {
   e.style.transform = `translate(${cx}px,${cy}px) translate(${left ? '0' : '-100%'},-50%)`;
   e.style.flexDirection = left ? 'row' : 'row-reverse';
   (e.firstElementChild as HTMLElement).style.transform = `rotate(${a}rad)`;
-  e.lastElementChild!.textContent = `${kind === 2 ? 'Basis' : kind === 3 ? 'Absetzpunkt' : urgent ? 'Notfall' : 'Notruf'} ${fmt(Math.abs(x - sim.heli(i, C.x)))} m`;
+  e.lastElementChild!.textContent = `${kind === 2 ? 'Basis' : kind === 3 ? 'Absetzpunkt' : area ? 'Suchgebiet' : urgent ? 'Notfall' : 'Notruf'} ${fmt(Math.abs(x - sim.heli(i, C.x)))} m`;
 }
 
 function frame(now: number) {

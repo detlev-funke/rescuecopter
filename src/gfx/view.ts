@@ -7,6 +7,7 @@ import { initShared, plain, shared } from './materials';
 import { Sky } from './sky';
 import { Weather } from './weather';
 import { Crowd } from './people';
+import { clearLamps, Searchlight } from './searchlight';
 
 export type Focus = 'heli0' | 'heli1' | 'runner' | 'both';
 const damp = (a: number, b: number, k: number, dt: number) => a + (b - a) * (1 - Math.exp(-k * dt));
@@ -25,6 +26,7 @@ export class View {
   private crowd = new Crowd();
   private level: Level | null = null;
   private helis: Helicopter[] = [];
+  private lamps: Searchlight[] = [];
   private ropes: THREE.Mesh[] = [];
   private hooks: THREE.Group[] = [];
   private guns: { root: THREE.Group; barrel: THREE.Group }[] = [];
@@ -131,16 +133,19 @@ export class View {
       f.points.visible = m === Mission.Commando || m === Mission.Tunnel;
       f.u.col.value.set(m === Mission.Tunnel ? 0xffa860 : 0xc8a878);
       f.u.a.value = 0.35; f.u.s.value = 0.16;
-      this.fx.u.light.value.set(m === Mission.Commando ? 0x5a6a86 : m === Mission.Tunnel ? 0x6a5a50 : m === Mission.City ? 0xf0c0a0 : 0xffffff);
+      this.fx.u.light.value.set(m === Mission.Commando ? 0x5a6a86 : m === Mission.Search ? 0x3a4a5c : m === Mission.Tunnel ? 0x6a5a50 : m === Mission.City ? 0xf0c0a0 : 0xffffff);
     }
     for (const h of this.helis) scene.remove(h.root);
     for (const r of this.ropes) scene.remove(r);
     for (const h of this.hooks) scene.remove(h);
-    const dark = m === Mission.Tunnel || m === Mission.Commando;
+    for (const l of this.lamps) scene.remove(l.group);
+    clearLamps(); this.lamps = [];
+    const dark = m === Mission.Tunnel || m === Mission.Commando || m === Mission.Search;
     this.helis = []; this.ropes = []; this.hooks = [];
     for (let i = 0; i < sim.cur[H.helis]; i++) {
       const h = new Helicopter(m === Mission.Commando ? { ...LIVERIES[2], text: i ? 'KSK 05' : 'KSK 04' } : LIVERIES[i], dark);
       this.helis.push(h); scene.add(h.root);
+      const l = new Searchlight(i); this.lamps.push(l); scene.add(l.group);
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NODES * 6), 3));
       g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(NODES * 6).map((_, k) => (k % 3 === 2 ? 1 : 0)), 3));
@@ -157,7 +162,7 @@ export class View {
     }
     const kinds: number[] = [];
     for (let p = 0; p < sim.cur[H.people]; p++) kinds.push(sim.cur[O_PEOPLE + p * PEOPLE_STRIDE + 5]);
-    this.crowd.reset(kinds, dark || m === Mission.City);
+    this.crowd.reset(kinds, (dark && m !== Mission.Search) || m === Mission.City);
     for (const g of this.guns) scene.remove(g.root);
     this.guns = [];
     for (let i = 0; i < sim.cur[H.guns]; i++) this.guns.push(this.gun(sim.cur[O_GUNS + i * 4], sim.cur[O_GUNS + i * 4 + 1]));
@@ -234,7 +239,9 @@ export class View {
 
   render(dt: number) {
     const { sim, fx } = this, v = sim.view, c = sim.cur;
-    if (c[H.level] !== this.levelV || c[H.mission] !== this.mission) { this.rebuild(); this.levelV = c[H.level]; this.solidsV = c[H.solids]; }
+    // Jeder Start zählt die Level neu ab 1: Stufe, Spielart und Startzahl gehören deshalb mit zum Kennzeichen
+    const lv = c[H.level] + c[H.stage] * 1e3 + c[H.mode] * 1e5 + c[H.seed] * 1e6;
+    if (lv !== this.levelV || c[H.mission] !== this.mission) { this.rebuild(); this.levelV = lv; this.solidsV = c[H.solids]; }
     if (c[H.solids] !== this.solidsV) { this.level!.sync(); this.solidsV = c[H.solids]; }
     this.time += dt;
     const t = this.time, wind = c[H.wind];
@@ -266,6 +273,7 @@ export class View {
     this.cam.rotation.set(-0.075, 0, 0);
     this.cam.updateMatrixWorld();
     const wx = this.weather, wy = c[H.water] > -900 ? c[H.water] : this.mission === Mission.Everest ? this.fp.y - 45 : sim.ground(this.fp.x) - 4;
+    wx.front = c[H.front];
     wx.update(dt, c[H.time], wind, this.cam, dist, wy, this.zoom / (this.canvas.height || 600), this.quality);
     const d = this.sky.u.uLight.value.toArray(), s = this.sun;
     const sx = Math.round(this.cam.position.x / 2) * 2, sy = Math.round(this.fp.y / 2) * 2;
@@ -281,6 +289,7 @@ export class View {
     for (let i = 0; i < this.helis.length; i++) {
       const g = (f: number) => sim.heli(i, f), m = this.helis[i], alive = c[O_ROPE - 64 + i * 32 + C.alive] > 0;
       m.show(alive);
+      this.lamp(i, alive, t, dt, wind);
       this.ropes[i].visible = this.hooks[i].visible = alive && g(C.rope) > 0.6;
       if (!alive) {
         if (smoke) fx.add({ x: g(C.x) + Math.random() * 3 - 1.5, y: g(C.y) - 1, vy: 5, life: 2.6, size: 2.4, grow: 2.4, color: 0x2b2826, alpha: 0.5, g: -1 });
@@ -292,7 +301,7 @@ export class View {
       const low = g(C.agl);
       if (puff && low < 13 && g(C.n) > 0.55 && this.mission !== Mission.City) {
         const k = (1 - low / 13) * g(C.thrust), side = Math.random() > 0.5 ? 1 : -1;
-        const col = [0xb3a98c, 0, 0xf2f6fa, 0x8a7868, 0xb39a74][this.mission];
+        const col = [0xb3a98c, 0, 0xf2f6fa, 0x8a7868, 0xb39a74, 0x8f8a72][this.mission];
         for (let q = 0; q < 2; q++) fx.add({ x: g(C.x) + side * (1 + Math.random() * 4), y: g(C.y) - 1.7 - low + 0.3, z: Math.random() * 5 - 2.5, vx: side * (7 + Math.random() * 9) * k, vy: Math.random() * 2.4 * k, vz: Math.random() * 6 - 3, life: 0.7 + Math.random() * 0.8, size: 0.9, grow: 3.2, color: col, alpha: 0.26 * k, drag: 1.4 });
       }
       if (smoke && g(C.health) < 0.65) fx.add({ x: g(C.x) - g(C.yaw), y: g(C.y) + 1.1, vx: g(C.vx) * 0.3, vy: 2, life: 1.8, size: 0.9, grow: 2.2, color: g(C.health) < 0.35 ? 0x181614 : 0x6a6662, alpha: 0.55 });
@@ -326,6 +335,9 @@ export class View {
       fx.add({ x: c[q] - 6, y: c[q + 1], z: -6, vx: 20, life: 0.5, size: 1.2, grow: 1, color: 0xff9a50, add: 0.9 });
     });
     this.flash.intensity *= Math.exp(-dt * 5);
+    // Die Leuchtrakete taucht das Tal in rotes Licht
+    const fl = this.level!.search?.flare;
+    if (fl && fl.k > 0) { this.flash.position.set(fl.x, fl.y, fl.z); this.flash.intensity = 2600 * fl.k; }
 
     this.fire.visible = this.mission === Mission.Tunnel && c[H.dist] > 15;
     if (this.fire.visible) {
@@ -341,13 +353,20 @@ export class View {
       if (y > this.cam.position.y - this.zoom * 0.6) fx.add({ x, y: y + 0.1, z: Math.random() * 6 - 3, vx: Math.random() * 2 - 1, vy: 1.6 + Math.random() * 1.4, life: 0.22, size: 0.3, grow: 1.6, color: 0xcfd8e0, alpha: 0.35, g: 9 });
     }
     fx.update(dt, wind);
-    const hide = [this.fx.points, this.flakes.points, ...this.weather.drops, this.shots];
+    const hide = [this.fx.points, this.flakes.points, ...this.weather.drops, this.shots, ...this.lamps.map((l) => l.flare)];
     if (this.cold) { this.cold = false; this.warm(hide); }
     this.level!.lake?.render(this.renderer, this.scene, this.cam, hide, this.quality);
     this.renderer.render(this.scene, this.cam);
     this.adapt(dt);
   }
 
+  /** Scheinwerfer nachführen: Richtung aus der Simulation, Trübung der Luft aus dem Wetter */
+  private lamp(i: number, alive: boolean, t: number, dt: number, wind: number) {
+    const { sim } = this, g = (f: number) => sim.heli(i, f), wx = this.weather, x = g(C.x), y = g(C.y), a = g(C.beam), c = Math.cos(g(C.th)), n = Math.sin(g(C.th)), bx = 1.75 * g(C.yaw);
+    const free = g(C.light) ? sim.ray(x + bx * c - 0.95 * n, y - bx * n - 0.95 * c, a, 135) : 60;
+    const haze = this.mission === Mission.Tunnel ? 0.55 : Math.min(1, 0.15 + 0.35 * wx.haze + 0.75 * wx.mist + 0.3 * wx.precip);
+    this.lamps[i].update({ x, y, th: g(C.th), yaw: g(C.yaw), a, on: g(C.light) > 0, alive, vx: g(C.vx) }, free, t, dt, haze, wx.snowing, wind, this.cam);
+  }
   /** Wie tief stünden die Kufen im Boden? Um so viel federt das Gestell sichtbar ein. */
   private settle(i: number) {
     const { sim } = this, b = O_HELI + i * HELI_STRIDE, c = sim.cur, x = sim.heli(i, C.x), y = sim.heli(i, C.y), th = sim.heli(i, C.th);

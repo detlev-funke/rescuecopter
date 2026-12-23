@@ -20,10 +20,14 @@ fn steer(g: &Game, i: usize, tx: f32, ty: f32, vmax: f32) -> Input {
     }
 }
 
+#[derive(Default)]
 struct Bot {
     low_fuel: bool,
     press: bool,
     hold: f32,
+    legs: u32,
+    low: f32,
+    area: f32,
 }
 impl Bot {
     fn drive(&mut self, g: &Game) -> Input {
@@ -47,6 +51,9 @@ impl Bot {
         let hanging = h.hang.is_some();
         if !hanging {
             self.hold = h.x;
+        }
+        if kind == 4.0 && !hanging && fuel_pad.is_none() && h.rope_l < 0.5 {
+            return self.sweep(g, ox, oy);
         }
         let (tx, ty, rope) = if hanging && h.rope_l > 2.0 {
             (self.hold, h.y + 3.0, false)
@@ -106,13 +113,52 @@ impl Bot {
     }
 }
 
+impl Bot {
+    /// Suchen wie ein Mensch, der nur Pfeil und Lichtkegel kennt: das Gebiet zweimal überfliegen, dann an der tiefsten
+    /// Stelle hinuntergehen und den Scheinwerfer im Schweben kreisen lassen.
+    fn sweep(&mut self, g: &Game, c: f32, half: f32) -> Input {
+        let h = &g.h[0];
+        if (c - self.area).abs() > 60.0 {
+            self.legs = 0;
+            self.low = 0.0;
+        }
+        self.area = c;
+        let (a, b) = ((c - half).max(g.w.x0 + 40.0), (c + half).min(g.w.x1 - 40.0));
+        let mut tx = if self.legs % 2 == 0 { b } else { a };
+        if self.legs >= 2 {
+            let n = ((b - a) / 2.0) as i32;
+            let deep = |x: f32| g.w.surface(x, 1e3).max(g.w.surface(x - 7.0, 1e3)).max(g.w.surface(x + 7.0, 1e3));
+            tx = (0..=n).map(|i| a + i as f32 * 2.0).min_by(|p, q| deep(*p).total_cmp(&deep(*q))).unwrap_or(c);
+        }
+        let far = (tx - h.x).abs() > 4.0;
+        if !far && self.legs < 2 {
+            self.legs += 1;
+        }
+        if far || self.legs < 2 {
+            let safe = g.w.roof(h.x.min(tx) - 9.0, h.x.max(tx) + 9.0) + 15.0;
+            let l = g.w.clearance(h.x - ROTOR_R, h.y + 2.0).min(6.0);
+            let r = g.w.clearance(h.x + ROTOR_R, h.y + 2.0).min(6.0);
+            return if h.y < safe - 5.0 { steer(g, 0, h.x + (r - l), safe, 6.0) } else { steer(g, 0, tx, safe, 8.0) };
+        }
+        let ty = g.w.surface(tx, 1e3) + 16.0;
+        if h.y < ty + 3.0 {
+            self.low += DT;
+        }
+        if self.low > 14.0 {
+            self.low = 0.0;
+            self.legs = 0;
+        }
+        steer(g, 0, tx, ty, 6.0)
+    }
+}
+
 fn play(mission: u32, stage: u32, seed: u32) -> (bool, f32, f32) {
     run(mission, stage, seed, false)
 }
 
 fn run(mission: u32, stage: u32, seed: u32, flak: bool) -> (bool, f32, f32) {
     let mut g = Game::new(mission, stage, MODE_SOLO, seed);
-    let mut b = Bot { low_fuel: false, press: false, hold: 0.0 };
+    let mut b = Bot::default();
     let mut minf: f32 = 1.0;
     for i in 0..60 * 1500 {
         let mut inp = b.drive(&g);
@@ -315,7 +361,7 @@ fn rope_hangs_like_a_rope() {
     let mut grabs = 0;
     for mission in [M_SCHOOL, M_CITY, M_EVEREST, M_COMMANDO] {
         let mut g = Game::new(mission, 1, MODE_SOLO, 5);
-        let mut bot = Bot { low_fuel: false, press: false, hold: 0.0 };
+        let mut bot = Bot::default();
         let mut hung = 0;
         for t in 0..60 * 240 {
             g.w.guns.clear();
@@ -346,7 +392,7 @@ fn rope_hangs_like_a_rope() {
 /// Der Bot fliegt eine Stufe; mit `first` holt er zuerst, wer eine Frist hat. Liefert Spiel, gesehene Ereignisse und Erfolg.
 fn story(mission: u32, stage: u32, seed: u32, first: bool) -> (Game, Vec<[f32; 4]>, bool) {
     let mut g = Game::new(mission, stage, MODE_SOLO, seed);
-    let mut b = Bot { low_fuel: false, press: false, hold: 0.0 };
+    let mut b = Bot::default();
     let mut ev = vec![];
     for _ in 0..60 * 1500 {
         g.w.guns.clear();
@@ -516,4 +562,146 @@ fn next_stage_on_request() {
     assert_eq!((g.stage, g.phase), (1, PH_CLEAR));
     g.step([Input { btn: BTN_AGAIN, ..NO }, NO]);
     assert_eq!((g.stage, g.phase), (2, PH_FLY));
+}
+
+// ---------- Scheinwerfer und Nachtsuche ----------
+
+#[test]
+fn night_search_can_be_solved() {
+    let jobs: Vec<_> = (1..=8)
+        .map(|s| {
+            std::thread::spawn(move || {
+                let mut bad = 0;
+                for seed in 1..=8 {
+                    let (ok, t, f) = play(M_SEARCH, s, seed);
+                    println!("Nachtsuche s{s} seed{seed}: ok={ok} t={t:.0}s minfuel={f:.2}");
+                    bad += (!ok && s <= 6) as u32;
+                }
+                bad
+            })
+        })
+        .collect();
+    let bad: u32 = jobs.into_iter().map(|j| j.join().unwrap()).sum();
+    assert_eq!(bad, 0, "{bad} Stufen nicht geschafft");
+}
+
+const LIGHT: Input = Input { col: 0.0, cyc: 0.0, aux: 0.0, btn: BTN_LIGHT };
+
+#[test]
+fn light_is_switchable() {
+    for m in 0..=5 {
+        let mut g = Game::new(m, 1, MODE_DUO, 3);
+        let on = [M_TUNNEL, M_COMMANDO, M_SEARCH].contains(&m);
+        assert_eq!((g.lamps[0].on, g.lamps[1].on), (on, on), "Mission {m}");
+        // Gedrückt halten schaltet nur einmal, und zu zweit jeder nur den eigenen
+        for _ in 0..30 {
+            g.step([LIGHT, NO]);
+        }
+        assert_eq!((g.lamps[0].on, g.lamps[1].on), (!on, on));
+        g.step([NO, LIGHT]);
+        assert_eq!((g.lamps[0].on, g.lamps[1].on), (!on, !on));
+    }
+    // Im selben Hubschrauber darf auch der zweite Spieler schalten
+    let mut g = Game::new(M_SEARCH, 1, MODE_WINCH, 3);
+    g.step([NO, LIGHT]);
+    assert!(!g.lamps[0].on);
+}
+
+/// Stellt den Hubschrauber schwebend an eine Stelle und lässt das Licht machen, was es will.
+fn park(g: &mut Game, x: f32, y: f32, secs: f32) {
+    for _ in 0..(secs * 60.0) as i32 {
+        let h = &mut g.h[0];
+        (h.x, h.y, h.vx, h.vy, h.th, h.om, h.n, h.fuel) = (x, y, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0);
+        g.step([Input { col: 0.45, ..NO }, NO]);
+        assert_eq!(g.phase, PH_FLY);
+    }
+}
+
+#[test]
+fn people_are_found_by_light_only() {
+    // Die Person mit freiem Blick von oben
+    let open = |g: &Game| {
+        (0..g.people.len()).find(|&k| {
+            let p = &g.people[k];
+            p.st == S_LOST && (g.w.ground(p.x) - p.y).abs() < 0.5 && !g.w.blocked(p.x, p.y + 25.0, p.x, p.y + 1.2)
+        })
+    };
+    let mut g = Game::new(M_SEARCH, 1, MODE_SOLO, 1);
+    let k = open(&g).expect("jemand im Freien");
+    let (x, y) = (g.people[k].x, g.people[k].y);
+    assert_ne!(g.obj.0, 1.0, "der Pfeil verrät niemanden");
+    g.lamps[0].on = false;
+    park(&mut g, x - 4.0, y + 25.0, 12.0);
+    assert_eq!(g.people[k].st, S_LOST, "ohne Licht bleibt es dunkel");
+    g.lamps[0].on = true;
+    // Ein kurzer Streifer genügt nicht, der Schwenk hält aber von selbst fest
+    park(&mut g, x - 4.0, y + 25.0, 0.2);
+    assert_eq!(g.people[k].st, S_LOST);
+    park(&mut g, x - 4.0, y + 25.0, 10.0);
+    assert_eq!(g.people[k].st, S_WAIT);
+    assert_eq!(g.s.found, 1);
+    assert_eq!(g.obj.0, 1.0, "jetzt zeigt der Pfeil hin");
+
+    // Unter dem Felsdach hilft Licht von oben nicht
+    let mut n = 0;
+    for seed in 1..30 {
+        let mut g = Game::new(M_SEARCH, 3, MODE_SOLO, seed);
+        let roof = |g: &Game, p: &Person| g.w.solids.iter().find(|b| b.kind == K_OVERHANG && p.x > b.x0 && p.x < b.x1 && b.y0 > p.y + 2.0).map(|b| b.y1);
+        let Some((k, top)) = (0..g.people.len()).find_map(|k| roof(&g, &g.people[k]).map(|t| (k, t))) else { continue };
+        let x = g.people[k].x;
+        park(&mut g, x, top + 22.0, 10.0);
+        assert_eq!(g.people[k].st, S_LOST, "seed {seed}");
+        n += 1;
+    }
+    assert!(n > 3, "zu wenige Felsdächer: {n}");
+}
+
+#[test]
+fn search_is_deterministic_in_every_mode() {
+    for mode in [MODE_SOLO, MODE_DUO, MODE_RUNNER, MODE_WINCH] {
+        let mk = || Game::new(M_SEARCH, 5, mode, 11);
+        let (mut a, mut b) = (mk(), mk());
+        for i in 0..5000u32 {
+            let c = if i < 400 { 0.1 } else { 0.5 + 0.1 * ((i as f32) * 0.02).sin() };
+            let btn = if (i / 400) & 1 == 1 { BTN_LIGHT } else { 0 };
+            let inp = [Input { col: c, cyc: 0.25, ..NO }, Input { col: c, cyc: ((i as f32) * 0.01).sin(), btn, ..NO }];
+            a.step(inp);
+            b.step(inp);
+            assert_eq!(a.lamps[0].a.to_bits(), b.lamps[0].a.to_bits());
+            assert_eq!(a.s.clock.to_bits(), b.s.clock.to_bits());
+            assert_eq!(a.s.heat.to_bits(), b.s.heat.to_bits());
+            assert!(a.lamps[0].a.is_finite() && a.h[0].x.is_finite());
+        }
+    }
+}
+
+#[test]
+fn storm_ends_the_search() {
+    let mut g = Game::new(M_SEARCH, 1, MODE_SOLO, 2);
+    g.s.clock = 0.5;
+    for _ in 0..60 {
+        g.step([NO, NO]);
+    }
+    assert_eq!((g.phase, g.lives), (PH_CRASH, 2));
+}
+
+#[test]
+fn darkness_hides_from_flak() {
+    let mut g = Game::new(M_COMMANDO, 1, MODE_SOLO, 1);
+    let (gx, gy) = (g.w.guns[0].x, g.w.guns[0].y);
+    let shots = |g: &mut Game| {
+        let mut n = 0;
+        for _ in 0..300 {
+            let h = &mut g.h[0];
+            (h.x, h.y, h.vx, h.vy, h.th, h.om, h.n) = (gx - 70.0, gy + 55.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+            g.step([Input { col: 0.45, ..NO }, NO]);
+            n += g.shots.len();
+        }
+        n
+    };
+    g.w.guns.truncate(1);
+    g.lamps[0].on = false;
+    assert_eq!(shots(&mut g), 0, "dunkel bleibt man unbemerkt");
+    g.lamps[0].on = true;
+    assert!(shots(&mut g) > 0, "mit Licht wird geschossen");
 }
