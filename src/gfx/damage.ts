@@ -22,7 +22,7 @@ function scarTexture() {
   }
   for (let i = 0; i < 260; i++) { // Schrammen, meist längs
     const x = r() * W, y = r() * Hh, l = 12 + r() * r() * 150, a = (r() - 0.5) * 0.5, v = (70 + r() * 185) | 0;
-    g.strokeStyle = `rgb(${v},0,0)`; g.lineWidth = 0.8 + r() * 2.6; g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); g.stroke();
+    g.strokeStyle = `rgb(${v},0,0)`; g.lineWidth = 1.6 + r() * 3; g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); g.stroke();
   }
   for (let i = 0; i < 26; i++) { // Beulen
     const x = r() * W, y = r() * Hh, q = 8 + r() * 26, v = (60 + r() * 150) | 0, f = g.createRadialGradient(x, y, 0, x, y, q);
@@ -49,8 +49,8 @@ export function weather<T extends THREE.MeshStandardMaterial>(m: T, w: Wear): T 
       .replace('#include <map_fragment>', `#include <map_fragment>
         vec3 sc_ = texture2D(uScar, vUv).rgb; float lim_ = 1.0 - uWear.x * 0.95;
         float scr_ = smoothstep(lim_, lim_ + 0.12, sc_.r) * step(0.01, uWear.x), crk_ = smoothstep(lim_ + 0.05, lim_ + 0.15, sc_.b) * step(0.25, uWear.x);
-        float soot_ = clamp(max(uWear.y * (0.25 + 1.5 * sc_.g) - 0.12, uWear.z * (0.8 + 0.5 * sc_.g)), 0.0, 0.97);
-        diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb * 0.35, vec3(0.42, 0.41, 0.39), step(0.4, fract(sc_.r * 7.0))), scr_ * 0.85);
+        float soot_ = clamp(max(uWear.y * (0.6 + 2.2 * sc_.g) - 0.14, uWear.z * (0.8 + 0.5 * sc_.g)), 0.0, 0.97);
+        diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb * 0.3, vec3(0.36, 0.35, 0.33), smoothstep(lim_ + 0.06, lim_ + 0.2, sc_.r)), scr_ * 0.8);
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.75, 0.8, 0.84), crk_ * 0.8);
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.016, 0.014, 0.013), soot_);`)
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.85, max(soot_, scr_ * 0.6));')

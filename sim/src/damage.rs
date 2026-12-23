@@ -111,6 +111,10 @@ pub struct Damage {
     /// Bereits gemeldete Stufe je Bauteil
     pub level: [u8; 6],
     pub homed: bool,
+    /// Schlimmster Schaden beim letzten Flug
+    pub carried: f32,
+    /// Feuer bereits gemeldet
+    pub told: bool,
     pub exploded: bool,
     pub still: f32,
     pub bump: Mark,
@@ -140,6 +144,8 @@ impl Default for Damage {
             strand: 0.0,
             level: [0; 6],
             homed: false,
+            carried: 0.0,
+            told: false,
             exploded: false,
             still: 0.0,
             bump: Mark::default(),

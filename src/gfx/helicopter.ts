@@ -166,7 +166,7 @@ export class Helicopter {
   /** Heckteil ab der Bruchstelle, kippt ab oder fällt weg */
   readonly tail = new THREE.Group();
   private stump: THREE.Object3D;
-  private panel: THREE.Mesh;
+  private panel: THREE.Mesh; private hole: THREE.Mesh;
   private wearBody = wear(); private wearTail = wear();
   private droop = 0; private roll = 0; private sway = 0;
 
@@ -269,14 +269,16 @@ export class Helicopter {
     }
 
     // Verkleidungsblech am Triebwerk, hängt nach einem schweren Treffer an einer Schraube
-    this.panel = add(new THREE.BoxGeometry(0.62, 0.4, 0.025, 3, 2, 1).translate(-0.25, -0.2, 0), new THREE.MeshStandardMaterial({ color: l.stripe, roughness: 0.5 }));
-    this.panel.position.set(-0.55, 0.92, 0.72);
+    this.panel = add(new THREE.BoxGeometry(0.56, 0.36, 0.025).translate(-0.06, -0.18, 0), new THREE.MeshStandardMaterial({ color: l.base, roughness: 0.42 }));
+    this.panel.position.set(-0.62, 0.93, 0.66);
+    // Dahinter klafft das Triebwerk
+    this.hole = add(new THREE.BoxGeometry(0.56, 0.32, 0.06), dark); this.hole.position.set(-0.66, 1.1, 0.585); this.hole.rotation.x = -0.25;
 
     this.beacon.position.set(-1.0, 1.5, 0);
     this.strobe.position.set(-5.3, 2.1, 0);
     const red = glow(0xff2a1a, 0.8), green = glow(0x35ff6a, 0.8);
     red.position.set(0.3, -0.7, -1.15); green.position.set(0.3, -0.7, 1.15);
-    this.yawG.add(this.beacon, this.strobe, red, green); this.lamps = [red, green];
+    this.yawG.add(this.beacon, red, green); hung.add(this.strobe); this.lamps = [red, green];
 
     this.spot = new THREE.SpotLight(0xfff1d6, (this.spotI = night ? 900 : 0), 90, 0.42, 0.65, 1.6);
     this.spot.position.set(1.8, -0.8, 0.2);
@@ -300,18 +302,18 @@ export class Helicopter {
     pick(this.blades, p.gone || p.exploded ? -1 : p.rotor > 0.93 ? 0 : p.rotor > 0.7 ? 1 : p.rotor > 0.4 ? 2 : 3);
     const low = Math.min(p.front, p.rear); pick(this.skids, low > 0.85 ? 0 : low > 0.15 ? 1 : 2);
     // Vom Ansatz hängt das Heck erst schief, dann wackelt es
-    const sag = p.tail > 0.85 ? 0 : 0.03 + (0.85 - p.tail) * 0.3;
+    const sag = p.tail > 0.85 ? 0 : 0.04 + (0.85 - p.tail) * 0.42;
     this.droop += (sag - this.droop) * Math.min(1, dt * 6);
     this.tail.rotation.z = this.droop + (p.tail < 0.3 ? Math.sin(t * 7.3) * 0.03 * n : 0);
-    this.panel.visible = p.engine < 0.6 || p.cell < 0.5;
+    this.panel.visible = this.hole.visible = p.engine < 0.6 || p.cell < 0.5;
     this.sway += dt * (3 + n * 6);
-    this.panel.rotation.set(0.25 + Math.sin(this.sway * 1.7) * 0.25 * n, 0, -0.9 + Math.sin(this.sway) * 0.3 * n);
-    const w = this.wearBody.value, burnt = p.exploded ? 1 : 0, k = Math.min(1, dt * 4);
-    w.x = Math.max(1 - p.cell, (1 - low) * 0.35, p.lost ? 0.75 : 0); w.y = Math.max(1 - p.engine, 0) * 0.9; w.z += (burnt - w.z) * k;
+    this.panel.rotation.set(-0.7 + Math.sin(this.sway * 1.7) * 0.28 * n, 0, 0.4 + Math.sin(this.sway) * 0.2 * n);
+    const w = this.wearBody.value, k = Math.min(1, dt * 4);
+    w.x = Math.max(1 - p.cell, (1 - low) * 0.35, p.lost ? 0.75 : 0); w.y = Math.max(1 - p.engine, 0) * 0.9; w.z = p.exploded ? w.z + (1 - w.z) * k : 0;
     const v = this.wearTail.value; v.x = Math.max((1 - p.tail) * 0.9, w.x * 0.6); v.y = w.y * 0.5; v.z = w.z;
     // Ein verlorener Hubschrauber sackt auf die Seite; aufrecht gestrandet bleibt er stehen
     const lean = p.lies ? (p.exploded ? 0.5 : 1.2) : 0;
-    this.roll += (lean - this.roll) * Math.min(1, dt * 2.2);
+    this.roll = p.lost ? this.roll + (lean - this.roll) * Math.min(1, dt * 2.2) : 0;
     this.yawG.rotation.x = this.roll; this.yawG.position.y = Math.sin(this.roll) * 0.12;
   }
 

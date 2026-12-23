@@ -1031,7 +1031,11 @@ impl Game {
             let now = if v < 0.3 { 2 } else if v < if p == CELL { 0.6 } else { 0.85 } { 1 } else { 0 };
             if now > h.dmg.level[p] {
                 h.dmg.level[p] = now;
-                let code = if p == ROTOR && h.dmg.gone { W_ROTOR_OFF } else if p == ENGINE && h.dmg.fire > 0.0 { W_FIRE } else { p as f32 * 2.0 + now as f32 - 1.0 };
+                if p == ENGINE && now == 2 {
+                    // meldet schon das Feuer
+                    continue;
+                }
+                let code = if p == ROTOR && h.dmg.gone { W_ROTOR_OFF } else { p as f32 * 2.0 + now as f32 - 1.0 };
                 let pts = match p {
                     _ if tunnel => 0.0,
                     SKID_F | SKID_R => -5.0,
@@ -1042,12 +1046,25 @@ impl Game {
                 h.dmg.level[p] = 0;
             }
         }
+        let h = &mut self.h[i];
+        let hot = h.dmg.fire > 0.0;
+        if hot != h.dmg.told {
+            h.dmg.told = hot;
+            if hot {
+                self.warn(i, W_FIRE, if tunnel { 0.0 } else { -20.0 });
+            }
+        }
         let h = &self.h[i];
         let rest = h.touching() && len(h.vx, h.vy) < 0.7 && h.om.abs() < 0.3;
         let hurt = 1.0 - h.dmg.worst(h.health);
-        if rest && h.landed() && pad & P_BASE != 0 && hurt > 0.3 && !h.dmg.homed && self.level_t > 12.0 {
+        // Nur was er schon in der Luft hatte, zählt als heimgebracht, nicht der Schaden vom Aufsetzen
+        if h.air_t > 1.0 {
+            self.h[i].dmg.carried = hurt;
+        }
+        let (h, was) = (&self.h[i], self.h[i].dmg.carried);
+        if rest && h.landed() && pad & P_BASE != 0 && was > 0.3 && !h.dmg.homed && self.level_t > 12.0 {
             self.h[i].dmg.homed = true;
-            self.warn(i, W_HOME, (20.0 + 6.0 * (hurt * 10.0).round()).min(80.0));
+            self.warn(i, W_HOME, (20.0 + 6.0 * (was * 10.0).round()).min(80.0));
         }
         let h = &mut self.h[i];
         h.dmg.repairing &= rest;

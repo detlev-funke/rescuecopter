@@ -26,7 +26,7 @@ export class View {
   private crowd = new Crowd();
   private debris = new Debris();
   private crew = new Survivors();
-  private parts: Parts[] = [];
+  private parts: Parts[] = []; private clock = 0;
   private level: Level | null = null;
   private helis: Helicopter[] = [];
   private ropes: THREE.Mesh[] = [];
@@ -228,12 +228,12 @@ export class View {
       const o = O_EV + i * 4, k = sim.cur[o], x = sim.cur[o + 1], y = sim.cur[o + 2];
       const v = sim.cur[o + 3], b = O_HELI + (sim.cur[H.helis] > 1 && Math.abs(sim.cur[O_HELI + HELI_STRIDE] - x) < Math.abs(sim.cur[O_HELI] - x) ? HELI_STRIDE : 0), hx = sim.cur[b + C.vx], hy = sim.cur[b + C.vy];
       const paint = this.mission === Mission.Commando ? LIVERIES[2].base : LIVERIES[b > O_HELI ? 1 : 0].base;
-      const sparks = (n: number, k: number) => { for (let j = 0; j < n; j++) { const a = r() * 6.28, q = (3 + r() * 11) * k; fx.add({ x, y, z: 0.6 + r() * 0.8, vx: hx * 0.5 + Math.cos(a) * q, vy: hy * 0.3 + Math.sin(a) * q + 2, vz: r() * 6 - 2, life: 0.25 + r() * 0.55, size: 0.24, color: r() > 0.4 ? 0xffc45a : 0xfff0c0, add: 1, drag: 0.4, g: 17 }); } };
+      const sparks = (n: number, k: number) => { for (let j = 0; j < n; j++) { const a = r() * 6.28, q = (3 + r() * 11) * k; fx.add({ x, y, z: 0.6 + r() * 0.8, vx: hx * 0.5 + Math.cos(a) * q, vy: hy * 0.3 + Math.sin(a) * q + 2, vz: r() * 6 - 2, life: 0.3 + r() * 0.6, size: 0.3 + r() * 0.2, color: r() > 0.4 ? 0xffc45a : 0xfff0c0, add: 1, drag: 0.4, g: 17 }); } };
       if (k === Ev.Crash) {
         if (v > 0) { fx.explosion(x, y, 1.1); this.flash.position.set(x, y + 2, 8); this.flash.intensity = 4000; this.shake = 1.6; debris.throw(16, x, y, hx, hy, 2.2, paint); debris.throw(4, x, y + 1.5, hx, hy, 3, 0x24272a, true); }
         else { this.shake = Math.max(this.shake, 0.7); for (let j = 0; j < 14; j++) fx.add({ x: x + r() * 5 - 2.5, y: y - 0.8, z: r() * 3 - 1, vx: r() * 6 - 3, vy: 1 + r() * 3, life: 1.2 + r(), size: 1.3, grow: 2.2, color: 0x8d8478, alpha: 0.4, drag: 1.2, g: -0.4 }); }
       }
-      if (k === Ev.Scrape) { sparks(2 + Math.round(v * 7), 0.7); this.shake = Math.max(this.shake, 0.25 + v * 0.2); }
+      if (k === Ev.Scrape) { sparks(4 + Math.round(v * 8), 0.8); this.shake = Math.max(this.shake, 0.25 + v * 0.2); }
       if (k === Ev.Bump) {
         this.shake = Math.max(this.shake, Math.min(1.2, 0.2 + v * 0.09)); if (v > 3.5) { sparks(Math.min(16, v * 1.5) | 0, 0.8); debris.throw(Math.min(7, (v - 2) / 1.6) | 0, x, y, hx, hy, 0.7, paint); }
         const wet = y < sim.cur[H.water] + 0.6;
@@ -298,6 +298,8 @@ export class View {
     if (puff) this.dustT = 0;
     if (smoke) this.smokeT = 0;
 
+    // Neustart auf demselben Level: Die Szene bleibt stehen, die Trümmer vom letzten Flug nicht
+    if (c[H.time] < this.clock) { debris.clear(); this.parts = []; } this.clock = c[H.time];
     debris.sync(sim, c[H.level] * 1000 + c[H.solids]);
     let lost: Parameters<Survivors['update']>[3] = null;
     for (let i = 0; i < this.helis.length; i++) {
@@ -411,7 +413,7 @@ export class View {
     }
     if (tick && !wet && (fire || sick > 0.2)) {
       const k = fire ? 1 : Math.min(1, (sick - 0.1) * 1.3);
-      fx.add({ x: x + (r() - 0.5) * 0.6, y: y + 0.3, z: r() * 0.8 - 0.4, vx: g(C.vx) * 0.3, vy: 2 + k * 1.6, life: 1.2 + k * 1.9, size: 0.5 + k * 0.9, grow: 1.2 + k * 1.4, color: k > 0.75 ? 0x181614 : k > 0.4 ? 0x3e3b38 : 0x8a8682, alpha: 0.22 + k * 0.42, g: -0.7 });
+      fx.add({ x: x + (r() - 0.5) * 0.6, y: y + 0.3, z: r() * 0.8 - 0.4, vx: g(C.vx) * 0.3, vy: 2 + k * 1.6, life: 1.2 + k * 1.9, size: 0.5 + k * 0.9, grow: 1.2 + k * 1.4, color: fire ? 0x181614 : k > 0.75 ? 0x3a3734 : k > 0.4 ? 0x6b6763 : 0x9a9692, alpha: 0.16 + k * (fire ? 0.48 : 0.3), g: -0.7 });
     }
   }
   private rope(i: number, l: number, loaded: boolean) {
