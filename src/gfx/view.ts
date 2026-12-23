@@ -75,7 +75,28 @@ export class View {
   /** Andere Simulation zeigen (Rückblick im Fehlerbericht) */
   use(s: Sim) { if (s !== this.sim) { this.sim = s; this.levelV = -1; } }
   get gfxLevel() { return this.quality; }
-  setQuality(q: number) { this.quality = q; this.renderer.shadowMap.enabled = q > 0; this.sun.castShadow = q > 0; this.resize(); }
+  setQuality(q: number) { if (q !== this.quality) this.cold = true; this.quality = q; this.renderer.shadowMap.enabled = q > 0; this.sun.castShadow = q > 0; this.resize(); }
+  /** Nach einem Levelaufbau oder Wechsel der Grafikstufe ist noch nicht alles einmal gezeichnet worden */
+  private cold = true;
+  /**
+   * Alles einmal zeichnen, auch was gerade unsichtbar ist oder außerhalb des Bildes liegt, auf einem einzigen Pixel.
+   * Der Grafiktreiber übersetzt Shader und lädt Texturen und Geometrie erst beim ersten Gebrauch. Das soll beim Laden
+   * passieren und nicht mitten im Flug, wenn die erste Explosion, der erste Regen oder der erste Fels ins Bild kommt.
+   */
+  private warm(hide: THREE.Object3D[]) {
+    const r = this.renderer, was: [THREE.Object3D, boolean, boolean][] = [], lods: THREE.LOD[] = [];
+    this.scene.traverse((o) => {
+      was.push([o, o.visible, o.frustumCulled]); o.visible = true; o.frustumCulled = false;
+      // Detailstufen blenden sich beim Zeichnen selbst wieder aus, wenn sie weit weg sind: für dieses eine Bild abstellen
+      const l = o as THREE.LOD; if (l.isLOD && l.autoUpdate) { l.autoUpdate = false; lods.push(l); }
+    });
+    r.setScissorTest(true); r.setScissor(0, 0, 1, 1);
+    this.level!.lake?.render(r, this.scene, this.cam, hide, this.quality, true);
+    r.render(this.scene, this.cam);
+    r.setScissorTest(false);
+    for (const [o, v, f] of was) { o.visible = v; o.frustumCulled = f; }
+    for (const l of lods) l.autoUpdate = true;
+  }
 
   private fireWall() {
     const m = new THREE.ShaderMaterial({
@@ -100,7 +121,7 @@ export class View {
   private rebuild() {
     const { sim, scene } = this, m = sim.cur[H.mission], mode = sim.cur[H.mode];
     if (this.level) { scene.remove(this.level.group); this.level.dispose(); }
-    this.level = new Level(sim);
+    this.level = new Level(sim); this.cold = true;
     if (this.level.lake) this.level.lake.backdrop = [this.sky.mesh];
     scene.add(this.level.group);
     this.weather.start(m, sim.cur[H.seed], sim.cur[H.stage]);
@@ -142,6 +163,8 @@ export class View {
     for (let i = 0; i < sim.cur[H.guns]; i++) this.guns.push(this.gun(sim.cur[O_GUNS + i * 4], sim.cur[O_GUNS + i * 4 + 1]));
     for (const j of this.jets) scene.remove(j);
     this.jets = [];
+    // Die Jets schon jetzt bauen: Ihre Geometrie entsteht sonst erst im Flug, wenn sie gerufen werden
+    if (m === Mission.Commando) for (let i = 0; i < 2; i++) { const j = this.jet(); j.visible = false; this.jets.push(j); }
     this.fx.clear();
     const o = this.target();
     this.fp.set(o.x, o.y, 0); this.lead = 0; this.shake = 0;
@@ -255,7 +278,7 @@ export class View {
 
     for (let i = 0; i < this.helis.length; i++) {
       const g = (f: number) => sim.heli(i, f), m = this.helis[i], alive = c[O_ROPE - 64 + i * 32 + C.alive] > 0;
-      m.root.visible = alive;
+      m.show(alive);
       this.ropes[i].visible = this.hooks[i].visible = alive && g(C.rope) > 0.6;
       if (!alive) {
         if (smoke) fx.add({ x: g(C.x) + Math.random() * 3 - 1.5, y: g(C.y) - 1, vy: 5, life: 2.6, size: 2.4, grow: 2.4, color: 0x2b2826, alpha: 0.5, g: -1 });
@@ -316,7 +339,9 @@ export class View {
       if (y > this.cam.position.y - this.zoom * 0.6) fx.add({ x, y: y + 0.1, z: Math.random() * 6 - 3, vx: Math.random() * 2 - 1, vy: 1.6 + Math.random() * 1.4, life: 0.22, size: 0.3, grow: 1.6, color: 0xcfd8e0, alpha: 0.35, g: 9 });
     }
     fx.update(dt, wind);
-    this.level!.lake?.render(this.renderer, this.scene, this.cam, [this.fx.points, this.flakes.points, ...this.weather.drops, this.shots], this.quality);
+    const hide = [this.fx.points, this.flakes.points, ...this.weather.drops, this.shots];
+    if (this.cold) { this.cold = false; this.warm(hide); }
+    this.level!.lake?.render(this.renderer, this.scene, this.cam, hide, this.quality);
     this.renderer.render(this.scene, this.cam);
     this.adapt(dt);
   }

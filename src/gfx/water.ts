@@ -89,12 +89,13 @@ export class Lake {
    * wenn Wasser im Bild ist; gezeichnet wird bloß der Ausschnitt, den das Wasser spiegeln kann.
    * hide: was sich nicht spiegeln soll (Partikel, Regen).
    */
-  render(r: THREE.WebGLRenderer, scene: THREE.Scene, c: THREE.PerspectiveCamera, hide: THREE.Object3D[], quality: number) {
+  render(r: THREE.WebGLRenderer, scene: THREE.Scene, c: THREE.PerspectiveCamera, hide: THREE.Object3D[], quality: number, force = false) {
     const q = Math.min(2, Math.max(0, Math.round(quality))), P = this.u.uReflP.value;
     this.mesh.material = this.material(q);
     P.x = 0;
     if (q < 2 || !this.mesh.visible || c.position.y < this.level + 0.5) return;
-    const b = this.bounds(c);
+    // force: beim Vorwärmen auch spiegeln, wenn gerade kein Wasser im Bild ist
+    const b = this.bounds(c) ?? (force ? ([-1, 1, 1] as [number, number, number]) : null);
     if (!b) return;
     const v = this.rcam, L = this.level, d = r.getDrawingBufferSize(this.size);
     const W = Math.max(2, Math.min(1280, Math.round(d.x * SCALE))), H = Math.max(2, Math.round((W * d.y) / d.x)), M = Math.round(H * MARGIN);

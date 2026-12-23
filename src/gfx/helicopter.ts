@@ -228,7 +228,7 @@ export class Helicopter {
     red.position.set(0.3, -0.7, -1.15); green.position.set(0.3, -0.7, 1.15);
     this.yawG.add(this.beacon, this.strobe, red, green);
 
-    this.spot = new THREE.SpotLight(0xfff1d6, night ? 900 : 0, 90, 0.42, 0.65, 1.6);
+    this.spot = new THREE.SpotLight(0xfff1d6, (this.spotI = night ? 900 : 0), 90, 0.42, 0.65, 1.6);
     this.spot.position.set(1.8, -0.8, 0.2);
     this.spot.target.position.set(16, -8, -2);
     this.spot.castShadow = shadowSpot;
@@ -244,6 +244,16 @@ export class Helicopter {
     this.yawG.add(this.cone);
   }
 
+  private spotI = 0; private shown = true;
+  /**
+   * Nach dem Absturz ausblenden. Über Ebenen statt über visible: So bleibt das Scheinwerferlicht für den Renderer vorhanden.
+   * Verschwände es, müsste er im Bild der Explosion alle beleuchteten Materialien neu übersetzen, und das ruckt.
+   */
+  show(v: boolean) {
+    if (v === this.shown) return;
+    this.shown = v; this.spot.intensity = v ? this.spotI : 0;
+    this.root.traverse((o) => { if (!(o as THREE.Light).isLight) o.layers.set(v ? 0 : 1); });
+  }
   /** Kufengestell federt ein: Anhebung vorn und hinten (in Blickrichtung), damit es auf dem Boden aufliegt */
   settle(front: number, rear: number) {
     this.skids.position.y = (front + rear) / 2;

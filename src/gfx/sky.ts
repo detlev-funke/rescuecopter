@@ -107,7 +107,8 @@ export class Sky {
   /** Spiegelungen an den aktuellen Himmel anpassen (kostet ein paar Millisekunden, nur bei Wetterwechsel) */
   bake(scene: THREE.Scene) {
     const old = this.env;
-    this.env = this.pmrem.fromScene(this.dome, 0.02);
+    // 128 statt 256 Pixel Kantenlänge: ein Viertel der Arbeit bei jedem Wetterwechsel, an den matten Flächen nicht zu sehen
+    this.env = this.pmrem.fromScene(this.dome, 0.02, 0.1, 100, { size: 128 });
     scene.environment = this.env.texture;
     old?.dispose();
   }
