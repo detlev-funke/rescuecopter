@@ -3,7 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { H, K, Mission, PAD_BASE, PAD_FUEL, PAD_LZ, type Pad, type Sim, type Solid } from '../sim';
 import { groundMaterial, type Ground } from './ground';
 import { concreteMaterial, facadeMaterial, plain, rockMaterial } from './materials';
-import { rough } from './rocks';
+import { iceTower, rockNeedle, tunnelPillar } from './rocks';
 import { fbm2 } from './noise';
 import { Terrain, ZF } from './terrain';
 import { Vegetation } from './vegetation';
@@ -290,13 +290,9 @@ export class Level {
         this.mesh(mergeGeometries(g)!, this.mCrane, o);
         break;
       }
-      case K.Rock: this.mesh(rough(s, -4.5, ZF, 0.06), this.mRock, o); break;
-      case K.Pillar: {
-        const f = this.sim.ground(cx), c = this.sim.ceiling(cx), low = s.y0 < f;
-        this.mesh(rough({ ...s, y0: low ? f - 5 : s.y0, y1: low ? s.y1 : c + 5 }, -11, 3.2), this.mRock, o);
-        break;
-      }
-      case K.Ice: this.mesh(rough(s, -4, 3.4, 0.1), this.mIce, o); break;
+      case K.Rock: { const t = this.terrain; o.add(rockNeedle(s, this.mRock, (x, z) => (t ? t.at(x, z) : s.y0), this.sim.cur[H.water])); break; }
+      case K.Pillar: o.add(tunnelPillar(s, this.mRock, this.sim.ground(cx), this.sim.ceiling(cx))); break;
+      case K.Ice: { const t = this.terrain; o.add(iceTower(s, this.mIce, (x, z) => (t ? t.at(x, z) : s.y0))); break; }
       case K.Piston: {
         const low = s.y0 < this.sim.ground(cx), y = low ? s.y1 : s.y0, L = 46;
         const g = block(s.x0, low ? y - L : y, s.x1, low ? y : y + L, -5, 3, 0);

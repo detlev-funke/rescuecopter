@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { initAtmosphere, shared } from './atmosphere';
+import { FL, SLOPE, fieldUniform, rockField, type FieldKind } from './rocks-field';
 
 export { shared };
 export const initShared = initAtmosphere;
@@ -66,20 +67,133 @@ export const fireGlow = `
   { float d = max(vW.x - uFireX, 0.0);
     emit_ += diffuseColor.rgb * vec3(2.6, 0.8, 0.14) * exp(-d / 16.0) * (0.8 + 0.2 * sin(uTime * 13.0 + vW.y)); }`;
 
-/** Felssäulen, Eistürme, Tunnelpfeiler */
-export function rockMaterial(kind: 'rock' | 'ice' | 'tunnel') {
-  const c = {
-    rock: `vec3 r = mix(vec3(0.15, 0.145, 0.14), vec3(0.42, 0.40, 0.37), n1.b) * (0.5 + 0.9 * n2.r);
-      float band = texture2D(uNoise, vec2(vW.x * 0.01, vW.y * 0.09)).r; r *= 0.7 + 0.6 * band;
-      diffuseColor.rgb = mix(r, vec3(0.13, 0.17, 0.05) * (0.6 + n2.g), smoothstep(0.75, 0.95, vN.y)); rough_ = 0.95; ${bump('0.17', '5.0')} ${wx('0.8')}`,
-    ice: `vec3 r = mix(vec3(0.30, 0.52, 0.68), vec3(0.80, 0.90, 0.97), n1.b * 0.7 + n2.r * 0.4);
-      diffuseColor.rgb = mix(r, vec3(0.93, 0.95, 0.98), smoothstep(0.4, 0.8, vN.y)); rough_ = 0.24 + 0.5 * n1.r;
-      emit_ += vec3(0.02, 0.07, 0.11); ${bump('0.12', '3.5')}`,
-    tunnel: `vec3 r = mix(vec3(0.13, 0.10, 0.08), vec3(0.46, 0.37, 0.29), n1.b) * (0.45 + 1.0 * n2.r);
-      diffuseColor.rgb = r; float lx = abs(mod(vW.x, 44.0) - 22.0);
-      emit_ += r * (vec3(1.0, 0.62, 0.30) * exp(-lx * lx / 110.0) * 0.8 + vec3(0.17, 0.2, 0.26)); rough_ = 0.9; ${bump('0.14', '5.0')} ${fireGlow}`,
-  }[kind];
-  return surface({ color: `vec4 n1 = tri(vW * 0.09, vN); vec4 n2 = tri(vW * 0.5, vN);` + c }, { roughness: 1 });
+/** Regen und Neuschnee für Fels: wie wx, aber nach der Normale des Reliefs, damit Schnee auf jedem Band liegt */
+const wxRock = (por: string) => `
+  { float w_ = uWx.x * ${por}; diffuseColor.rgb *= mix(1.0, 0.56, w_); rough_ = mix(rough_, 0.3, w_ * 0.85);
+    float s_ = smoothstep(0.42, 0.75, nd.y + (n1.r - 0.5) * 0.4) * smoothstep(0.0, 0.45, uWx.y * 1.5 - n2.g * 0.45);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.9, 0.95), s_); rough_ = mix(rough_, 0.72, s_); }`;
+
+/**
+ * Gemeinsamer Anfang aller Felsarten: holt Neigung, Hohlkehle und Höhe des Reliefs aus dem Feld (siehe rocks-field.ts).
+ * aRk: x Lauf um den Fels in Metern, y Relieftiefe in Metern (0 = kein Feld, z. B. loses Geröll), z Verschattung am Fuß.
+ * nd ist danach die Normale samt Relief, cav 0 (Fuge) .. 0.5 (eben) .. 1 (Kante), hgt 0 (ausgebrochen) .. 1 (außen).
+ */
+const rockDetail = `
+  vec4 n1 = tri(vW * 0.09, vN); vec4 n2 = tri(vW * 0.5, vN);
+  vec4 fd_ = texture2D(uRockD, vec2(vRk.x, vW.y) * ${(1 / FL).toFixed(6)});
+  float on_ = step(1e-3, vRk.y), enc = vRk.z, wall = 1.0 - abs(vN.y);
+  vec2 sl_ = fd_.rg * 2.0 - 1.0; sl_ *= abs(sl_) * ${SLOPE.toFixed(1)} * vRk.y;
+  vec3 T_ = normalize(cross(vec3(0.0, 1.0, 0.0), vN) + vec3(1e-4, 0.0, 0.0)), B_ = cross(vN, T_);
+  vec3 nd = normalize(vN - sl_.x * T_ - sl_.y * B_);
+  float cav = mix(0.5, fd_.b, on_), hgt = mix(1.0, fd_.a, on_);
+  bump_ += nd - vN;
+  // Streifen, die an der Wand herablaufen; ohne Feld (Geröll) aus der Lage in der Welt
+  float run = texture2D(uNoise, vec2((vRk.x + (vW.x + vW.z) * (1.0 - on_)) * 0.19, vW.y * 0.011)).b;
+  vec2 P = vW.xz; vec4 g0 = texture2D(uNoise, P * 0.0037);`;
+
+export type RockKind = 'rock' | 'ice' | 'tunnel' | 'gneiss' | 'sandstone';
+/**
+ * Felsnadeln und Geröll (rock: Kalk wie am Bergsee, gneiss: Everest, sandstone: Wüste), Eistürme, Tunnelpfeiler.
+ * Farben und Schichtung folgen dem Gelände derselben Mission (ground.ts), damit beides wie ein Gestein wirkt.
+ */
+export function rockMaterial(kind: RockKind) {
+  // x Wasserspiegel: darunter und knapp darüber ist der Fels nass und veralgt
+  const env = { value: new THREE.Vector4(-999, 0, 0, 0) };
+  const shade = `rock *= mix(0.4, 1.12, smoothstep(0.16, 0.62, cav)) * (1.0 - 0.3 * enc); ao_ *= mix(0.4, 1.0, smoothstep(0.12, 0.55, cav)) * (1.0 - 0.45 * enc);`;
+  const c: Record<RockKind, string> = {
+    rock: `
+      float strata = texture2D(uNoise, vec2(vW.y * 0.05 + g0.g * 0.9, dot(P, vec2(0.003, 0.004)))).r;
+      float bed = texture2D(uNoise, vec2(vW.y * 0.33, vRk.x * 0.003 + P.x * 0.002)).g;
+      vec3 rock = mix(vec3(0.21, 0.20, 0.185), vec3(0.43, 0.41, 0.385), strata) * (0.68 + 0.62 * n2.r) * (0.84 + 0.32 * n1.g) * (0.82 + 0.36 * bed);
+      // Frische Ausbrüche sind hell und gelblich, alte Flächen grau mit dunklen Wasserstreifen und Flechten
+      rock = mix(rock, rock * vec3(1.36, 1.22, 0.98), smoothstep(0.8, 0.3, hgt) * on_);
+      rock *= 1.0 - 0.5 * smoothstep(0.5, 0.8, run) * wall * smoothstep(0.4, 0.9, hgt);
+      rock = mix(rock, vec3(0.34, 0.31, 0.12) * (0.6 + 0.8 * n2.g), smoothstep(0.6, 0.7, n1.r * 0.7 + n2.a * 0.35) * 0.32 * wall);
+      ${shade}
+      // Gras und Moos, wo es flach genug ist: auf dem Kopf und auf jedem Band
+      vec3 grass = mix(vec3(0.060, 0.105, 0.026), vec3(0.15, 0.19, 0.055), n1.r) * (0.7 + 0.6 * n2.g);
+      float gr = smoothstep(0.5, 0.78, nd.y + (n2.g - 0.5) * 0.3 - (1.0 - on_) * wall * 0.25);
+      // Schuttfuß (aRk.w = 3): überwachsen, auch wo er steil ist; dazwischen schaut Geröll heraus
+      float tal = step(2.5, vRk.w);
+      gr = mix(gr, smoothstep(0.4, 0.62, n1.r * 0.5 + n2.g * 0.6 + nd.y - 0.6), tal);
+      rock = mix(rock, vec3(0.30, 0.285, 0.26) * (0.5 + 1.0 * n2.r) * (0.7 + 0.6 * n2.a), tal);
+      float wl = vW.y - uRockEnv.x, wet = 1.0 - smoothstep(0.1, 0.8, wl + (n2.r - 0.5) * 0.5);
+      diffuseColor.rgb = mix(rock, grass * mix(0.55, 1.0, smoothstep(0.2, 0.5, cav)), gr * smoothstep(0.5, 1.6, wl)); rough_ = 0.95;
+      // Grasbüschel (aRk.w = 2): unten dunkel, an den Spitzen hell
+      diffuseColor.rgb = mix(diffuseColor.rgb, grass * (1.9 - 1.3 * enc), step(1.5, vRk.w) * (1.0 - tal));
+      // Wasserlinie: nasses, dunkles Band mit Algen, darüber ein heller Kalkrand
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.56, 0.54, 0.5) * (0.7 + 0.5 * n2.r), smoothstep(0.5, 0.9, wl) * (1.0 - smoothstep(0.9, 1.7, wl + n1.r * 0.6)) * 0.3);
+      diffuseColor.rgb *= mix(1.0, 0.42, wet); rough_ = mix(rough_, 0.25, wet);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.035, 0.05, 0.022), (1.0 - smoothstep(-0.1, 0.45, wl + n2.g * 0.3)) * 0.75);
+      ${bump('0.21', '4.0')} ${wxRock('0.8')}`,
+    gneiss: `
+      float strata = texture2D(uNoise, vec2(vW.y * 0.045 + g0.r * 0.9, dot(P, vec2(0.003, -0.003)))).r;
+      vec3 rock = mix(vec3(0.085, 0.078, 0.075), vec3(0.27, 0.245, 0.225), strata) * (0.62 + 0.7 * n2.r) * (0.82 + 0.36 * n1.g);
+      rock = mix(rock, vec3(0.30, 0.20, 0.13) * (0.6 + 0.6 * n2.g), smoothstep(0.62, 0.8, g0.g) * 0.45);
+      rock *= 1.0 - 0.35 * smoothstep(0.5, 0.8, run) * wall;
+      ${shade}
+      // Schnee hält sich auf allem, was flach genug ist
+      float s = smoothstep(0.40, 0.22, 1.0 - nd.y + (n2.g - 0.5) * 0.1 - uWx.y * 0.12);
+      vec3 snow = mix(vec3(0.76, 0.83, 0.93), vec3(0.94, 0.955, 0.975), smoothstep(0.25, 0.7, n1.g));
+      diffuseColor.rgb = mix(rock, snow, s); rough_ = mix(0.93, 0.6, s);
+      ${bump('0.21', '4.0')} bump_ *= 1.0 - 0.7 * s;`,
+    sandstone: `
+      // Windgeschliffen: feine waagrechte Lagen, weiche Formen, Flugsand in jeder Mulde
+      float strata = texture2D(uNoise, vec2(vW.y * 0.07 + g0.r * 0.6, dot(P, vec2(0.002, 0.003)))).r;
+      float lam = texture2D(uNoise, vec2(vW.y * 0.9 + n1.r * 0.4, dot(P, vec2(0.01, 0.013)))).g;
+      vec3 rock = mix(vec3(0.15, 0.10, 0.07), vec3(0.37, 0.265, 0.19), strata) * (0.62 + 0.7 * n2.r) * (0.8 + 0.4 * lam);
+      rock *= 1.0 - 0.3 * smoothstep(0.55, 0.8, run) * wall;
+      ${shade}
+      vec3 sand = mix(vec3(0.31, 0.225, 0.14), vec3(0.47, 0.36, 0.235), n1.r) * (0.85 + 0.3 * n2.g);
+      diffuseColor.rgb = mix(rock, sand, smoothstep(0.55, 0.85, nd.y + (n1.g - 0.5) * 0.3)); rough_ = 0.96;
+      ${bump('0.21', '2.2')} ${wxRock('1.0')}`,
+    ice: `
+      // Gletschereis: verwitterte Flächen sind körnig und weiß, frische Brüche glasig und blau; in Spalten dringt Licht
+      // ein und kommt tiefblau zurück
+      vec3 V = normalize(cameraPosition - vW);
+      float edge = pow(1.0 - abs(dot(V, nd)), 3.0), deep = smoothstep(0.5, 0.14, cav), fresh = smoothstep(0.8, 0.3, hgt) * on_;
+      float milk = smoothstep(0.25, 0.75, n1.b * 0.5 + n2.r * 0.55);
+      vec3 rock = mix(vec3(0.66, 0.78, 0.86), vec3(0.84, 0.90, 0.94), milk);
+      rock = mix(rock, vec3(0.30, 0.56, 0.74), clamp(fresh * 0.75 + (1.0 - milk) * 0.2, 0.0, 1.0));
+      rock = mix(rock, vec3(0.10, 0.33, 0.52), deep * 0.65);
+      rock = mix(rock, vec3(0.90, 0.95, 0.98), clamp(edge * 0.6 + smoothstep(0.6, 0.9, cav) * 0.6, 0.0, 1.0));
+      // Schmutzbänder: Staub und Steinschlag vergangener Sommer
+      float dirt = texture2D(uNoise, vec2(vRk.x * 0.006 + g0.r, vW.y * 0.12 + n1.g * 0.15)).r;
+      rock = mix(rock, vec3(0.30, 0.28, 0.25) * (0.7 + 0.6 * n2.g), smoothstep(0.58, 0.72, dirt) * 0.45 * wall);
+      // Schnee auf allem Flachen, dazu vom Wind angepresste Flecken an den Wänden, nach oben hin mehr
+      float s = smoothstep(0.38, 0.66, nd.y + (n2.g - 0.5) * 0.25 + uWx.y * 0.12);
+      s = max(s, smoothstep(0.5, 0.62, g0.b * 0.25 + n1.g * 0.75 + (0.5 - enc) * 0.12 - deep * 0.3) * (1.0 - fresh) * 0.9);
+      vec3 snow = mix(vec3(0.76, 0.83, 0.93), vec3(0.94, 0.955, 0.975), smoothstep(0.25, 0.7, n1.g));
+      diffuseColor.rgb = mix(rock, snow, s);
+      rough_ = mix(mix(0.14, 0.62, milk * (1.0 - fresh * 0.8)), 0.75, s); ao_ *= mix(0.6, 1.0, smoothstep(0.1, 0.5, cav)) * (1.0 - 0.3 * enc);
+      emit_ += vec3(0.02, 0.15, 0.30) * deep * (1.0 - s) * (0.08 + dot(uHor + uZen, vec3(0.07)));
+      // Gegenlicht scheint durch dünnes Eis: an Kanten und in Brüchen, wenn die Sonne hinter dem Turm steht
+      #if NUM_DIR_LIGHTS > 0
+        float back = pow(max(dot(directionalLights[0].direction, -normalize(vViewPosition)), 0.0), 2.0);
+        emit_ += directionalLights[0].color * vec3(0.10, 0.34, 0.46) * back * (0.25 + 0.75 * edge + 0.5 * fresh) * (1.0 - s) * 0.22;
+      #endif
+      ${bump('0.5', '1.6')} bump_ *= 1.0 - 0.6 * s;`,
+    tunnel: `
+      vec3 rock = mix(vec3(0.11, 0.083, 0.066), vec3(0.39, 0.31, 0.245), n1.b) * (0.45 + 1.0 * n2.r);
+      rock = mix(rock, rock * vec3(1.2, 1.12, 1.05), smoothstep(0.75, 0.3, hgt) * on_);
+      rock *= mix(0.62, 1.06, smoothstep(0.16, 0.6, cav)); ao_ *= mix(0.6, 1.0, smoothstep(0.12, 0.55, cav));
+      diffuseColor.rgb = rock; rough_ = 0.9;
+      // Lampenlicht fällt von den Leuchten an der Rückwand ein: nach der Reliefnormale, sonst wirkt der Fels flach
+      float lx = mod(vW.x, 44.0) - 22.0;
+      float lit = 0.3 + 0.7 * max(dot(nd, normalize(vec3(-lx, 5.0, -9.5 - vW.z))), 0.0);
+      emit_ += rock * (vec3(1.0, 0.62, 0.30) * exp(-lx * lx / 100.0) * 1.5 * lit + vec3(0.12, 0.15, 0.2) * (0.55 + 0.45 * nd.z) * ao_);
+      ${bump('0.14', '5.0')} ${fireGlow}`,
+  };
+  const field: FieldKind = kind === 'ice' ? 'ice' : kind === 'tunnel' ? 'blast' : 'lime';
+  const m = surface({
+    vdecl: 'attribute vec4 aRk; varying vec4 vRk;', vert: 'vRk = aRk;',
+    decl: 'uniform sampler2D uRockD; uniform vec4 uRockEnv; varying vec4 vRk;',
+    color: rockDetail + c[kind],
+  }, { roughness: 1 }, { uRockD: fieldUniform(field), uRockEnv: env });
+  m.userData.env = env;
+  // Im Tunnel tauchen Pfeiler erst im Flug auf: Das Relieffeld (einmalig einige zehn Millisekunden) schon beim Laden rechnen
+  if (kind === 'tunnel') rockField(field);
+  return m;
 }
 
 /** Fassaden: uv in Metern, aSeed bestimmt Stil und Beleuchtung. */
