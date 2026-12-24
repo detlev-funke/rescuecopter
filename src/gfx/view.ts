@@ -353,6 +353,8 @@ export class View {
     const lead = this.menu ? 0 : (o.dir * vw) / 6 + o.vx * 0.25;
     this.lead = damp(this.lead, lead, 1.5, dt);
     this.fp.x = damp(this.fp.x, o.x, 14, dt);
+    // Ein versinkendes Wrack zieht die Kamera nicht mit unter Wasser: Von dort ist der See nur eine leere Fläche
+    if (c[H.water] > -900) o.y = Math.max(o.y, c[H.water] + 1);
     this.fp.y = damp(this.fp.y, o.y, 5, dt);
     this.shake = Math.max(0, this.shake - dt * 1.5);
     const eye = this.focus === 'heli1' && this.helis.length > 1 ? 1 : 0, sick = 1 - partOf(sim.heli(eye, C.parts), Part.Rotor);

@@ -149,7 +149,7 @@ export function initAtmosphere() {
   }
 #endif`;
   /**
-   * MATTE 1: Bewuchs, nur gestreutes Licht. MATTE 2: Gelände und Fels, Glanz in der Näherung für Handys (nach Jimenez 2015).
+   * MATTE 1: Bewuchs, vom Himmel nur gestreutes Licht. MATTE 2: Gelände und Fels, Glanz in der Näherung für Handys (nach Jimenez 2015).
    * Beide sind nie metallisch. Das volle Modell bleibt Hubschrauber und Gebäuden vorbehalten.
    */
   C.lights_physical_pars_fragment += /* glsl */`
@@ -157,10 +157,9 @@ export function initAtmosphere() {
   void RE_Direct_Matte(const in IncidentLight l, const in vec3 p, const in vec3 n, const in vec3 v, const in vec3 cn, const in PhysicalMaterial m, inout ReflectedLight o) {
     vec3 e = saturate(dot(n, l.direction)) * l.color;
     o.directDiffuse += e * BRDF_Lambert(m.diffuseColor);
-    #if MATTE > 1
+    // Auch beim Bewuchs: Lampen und Leuchtraketen dicht am Baum wirken vor allem über diesen breiten Schimmer
       vec3 h = normalize(l.direction + v); float nh = saturate(dot(n, h)), lh = saturate(dot(l.direction, h)), a = m.roughness * m.roughness, a2 = a * a, d = nh * nh * (a2 - 1.0) + 1.0;
       o.directSpecular += e * (0.04 * a2 / (4.0 * PI * d * d * max(lh * lh, 0.05) * (m.roughness + 0.5)));
-    #endif
   }
   void RE_IndirectSpecular_Matte(const in vec3 rad, const in vec3 irr, const in vec3 cc, const in vec3 p, const in vec3 n, const in vec3 v, const in vec3 cn, const in PhysicalMaterial m, inout ReflectedLight o) {
     o.indirectDiffuse += m.diffuseColor * irr * (0.95 * RECIPROCAL_PI);
