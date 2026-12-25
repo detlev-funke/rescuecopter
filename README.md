@@ -7,6 +7,7 @@ läuft im Browser und als installierte App auch ohne Internet (PWA, WebGL2, WASM
 
 - **Schub:** Hebel links, stufenlos. Er bleibt stehen, wo du ihn loslässt. Der gelbe Pfeil zeigt den Schub zum Schweben.
 - **Neigen:** rechts, wahlweise Tasten oder analoger Regler (Einstellungen).
+- **Profi-Steuerung** (Einstellungen): Der Stick rechts gibt eine Drehrate vor, die Neigung bleibt stehen, bis man gegensteuert. Den Schubhebel seitlich ziehen tritt die Pedale; ruckartiger Schub dreht die Nase mit, ab etwa 30 km/h hält das Leitwerk sie im Fahrtwind.
 - **Seil:** aus- und einfahren. Wer am Haken hängt, wird beim Einholen an Bord gezogen.
 - **Licht:** schaltet den Suchscheinwerfer. Er zielt von selbst: im Flug voraus, im Schweben schwenkt er und hält fest, was er streift. Zu zweit zielt mit links/rechts, wer an der Winde das Seil eingeholt hat oder als Sanitäter an Bord sitzt.
 - **Tastatur:** W/S oder ↑/↓ Schub, A/D oder ←/→ neigen, Leertaste/Enter Seil, L/K Licht, Q/J Kampfjets, Esc Pause.
@@ -46,7 +47,7 @@ npm test        # Physik- und Spieltests, ein Autopilot fliegt die Stufen durch
 ```
 
 - `sim/` – Physik und Spielregeln in Rust, fester 60-Hz-Takt, deterministisch, ohne Abhängigkeiten.
-  `heli.rs` enthält Turbine, Rotor, Auftrieb und Seil, `damage.rs` Stöße und Schäden, `world.rs` die Level, `game.rs` die Regeln, `drama.rs` Fristen und Störungen,
+  `heli.rs` enthält Turbine, Rotor, Auftrieb und Seil, `pro.rs` die Profi-Steuerung, `damage.rs` Stöße und Schäden, `world.rs` die Level, `game.rs` die Regeln, `drama.rs` Fristen und Störungen,
   `search.rs` Scheinwerfer und Nachtsuche.
   Vom Startwert formen die unteren 16 Bit das Gelände, die oberen wählen nur die Störung.
 - `src/gfx/` – Darstellung mit Three.js. Alle Modelle und Oberflächen entstehen im Code.

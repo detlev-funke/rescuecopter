@@ -56,7 +56,9 @@ export const enum Trouble { Call = 1, Gust, Rock, Pad, Fall = 13, Open }
 export const enum Q { None, Torch, Vest, Tent, Pack, Prints, Branch, Fire, Flare, Deer = 10, Crow, Camp }
 export interface Clue { kind: Q; x: number; y: number; on: boolean; t: number; who: number; dir: number; seen: number }
 const CLUE_STRIDE = 8, MAX_CLUES = 24;
-export const BTN = { rope: 1, jets: 2, jump: 4, again: 8, light: 16 } as const;
+export const BTN = { rope: 1, jets: 2, jump: 4, again: 8, light: 16,
+  /** Keine Taste: Die Eingabe kommt von der Profi-Steuerung, aux ist dann das Pedal (sim/src/pro.rs) */
+  pro: 32 } as const;
 
 /** Eingaben eines Spielers, so wie sie auch übers Netz gehen. */
 export interface PadInput { col: number; cyc: number; aux: number; btn: number }

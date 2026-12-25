@@ -1,12 +1,13 @@
 import { BTN, idle, type PadInput } from './sim';
 
 export type Role = 'pilot' | 'pilotWinchless' | 'runner' | 'winch';
-export type Steer = 'keys' | 'slider';
+/** pro: rechts ein Stick, der die Nase kippt, statt sie auf einen Winkel zu stellen, links Schub und Pedale in einem Griff */
+export type Steer = 'keys' | 'slider' | 'pro';
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 
 const KEYS = [
-  { up: ['KeyW'], down: ['KeyS'], left: ['KeyA'], right: ['KeyD'], act: ['Space', 'KeyE'], jets: ['KeyQ'], light: ['KeyL'] },
-  { up: ['ArrowUp'], down: ['ArrowDown'], left: ['ArrowLeft'], right: ['ArrowRight'], act: ['Enter', 'ShiftRight'], jets: ['KeyJ', 'KeyP'], light: ['KeyK'] },
+  { up: ['KeyW'], down: ['KeyS'], left: ['KeyA'], right: ['KeyD'], act: ['Space', 'KeyE'], jets: ['KeyQ'], light: ['KeyL'], ped: ['KeyZ', 'KeyX'] },
+  { up: ['ArrowUp'], down: ['ArrowDown'], left: ['ArrowLeft'], right: ['ArrowRight'], act: ['Enter', 'ShiftRight'], jets: ['KeyJ', 'KeyP'], light: ['KeyK'], ped: ['Comma', 'Period'] },
 ];
 const held = new Set<string>();
 const typed = new Set<string>();
@@ -39,10 +40,15 @@ export class Controls {
   private jetBtn: HTMLElement | null = null;
   private lightBtn: HTMLElement;
   private arrows: HTMLElement[] = [];
+  private tilt: HTMLElement | null = null;
+  private pro = false; private ped = 0; private keyCyc = 0;
+  /** Wie lange Stick und Pedale schon benutzt wurden, in Sekunden */
+  readonly used = { cyc: 0, ped: 0 };
 
   constructor(private role: Role, private steer: Steer, private keys: number[], half: '' | 'left' | 'right', jets: boolean) {
     this.el.className = `pane ${half} ${role}`;
     const pilot = role === 'pilot' || role === 'pilotWinchless';
+    this.pro = pilot && steer === 'pro';
     if (pilot) this.throttle();
     if (role === 'winch') this.winch();
     this.steering();
@@ -75,12 +81,18 @@ export class Controls {
     return z;
   }
   private throttle() {
-    let y0 = 0, c0 = 0;
-    const z = this.zone('throttle', '<div class="lever"><i class="fill"></i><i class="mark"></i><b></b></div><span class="cap">Schub</span>', (e, first) => {
-      if (first) { y0 = e.clientY; c0 = this.col; }
+    let y0 = 0, c0 = 0, x0 = 0;
+    const z = this.zone(`throttle${this.pro ? ' pro' : ''}`, '<div class="lever"><i class="fill"></i><i class="mark"></i><b></b></div><span class="cap">Schub</span>', (e, first) => {
+      if (first) { y0 = e.clientY; c0 = this.col; x0 = e.clientX; }
+      if (this.pro) {
+        // Pedale: erst deutlich seitlich ziehen. Kleines Abdriften beim Schubgeben zieht den Nullpunkt mit.
+        const dx = e.clientX - x0, far = Math.max(0, Math.abs(dx) - 18);
+        if (!far) x0 += dx * 0.15;
+        this.ped = clamp(far / 40, 0, 1) * Math.sign(dx);
+      }
       this.col = clamp(c0 + (y0 - e.clientY) / (this.lever!.clientHeight * 0.95), 0, 1);
       if (this.col === 0 || this.col === 1) { y0 = e.clientY; c0 = this.col; }
-    }, () => {});
+    }, () => { this.ped = 0; });
     this.lever = z.querySelector('.lever'); this.thumb = z.querySelector('b'); this.mark = z.querySelector('.mark');
   }
   private winch() {
@@ -93,13 +105,13 @@ export class Controls {
   }
   private steering() {
     let x0 = 0;
-    if (this.steer === 'slider') {
-      const z = this.zone('steer slider', '<div class="rail"><i></i><b></b></div>', (e, first) => {
+    if (this.steer !== 'keys') {
+      const z = this.zone(`steer slider${this.pro ? ' pro' : ''}`, `<div class="rail"><i></i>${this.pro ? '<u></u>' : ''}<b></b></div>`, (e, first) => {
         if (first) x0 = e.clientX;
         const v = (e.clientX - x0) / 62;
         this.cyc = Math.abs(v) < 0.08 ? 0 : clamp(v, -1, 1);
       }, () => { this.cyc = 0; });
-      this.knob = z.querySelector('b');
+      this.knob = z.querySelector('b'); this.tilt = z.querySelector('u');
       return;
     }
     const z = this.zone('steer keys', `<div class="arrow">${ICON.left}</div><div class="arrow">${ICON.right}</div>`, (e) => {
@@ -108,18 +120,23 @@ export class Controls {
     }, () => { this.cyc = 0; });
     this.arrows = [...z.querySelectorAll<HTMLElement>('.arrow')];
   }
-  reset() { this.col = 0; this.cyc = 0; this.aux = 0; this.down = 0; this.latch = 0; typed.clear(); }
+  /** Beim Wechsel der Steuerung im Flug bleibt der Schub stehen */
+  keep(old: Controls | undefined) { if (old) this.col = old.col; }
+  reset() { this.col = 0; this.cyc = 0; this.ped = 0; this.keyCyc = 0; this.aux = 0; this.down = 0; this.latch = 0; typed.clear(); }
   press(bit: number) { this.latch |= bit; }
 
   /** Einmal pro Simulationsschritt abfragen */
   read(): PadInput {
     const r = idle();
-    let cyc = this.cyc, aux = this.aux, btn = this.down | this.latch;
+    let cyc = this.cyc, key = 0, aux = this.pro ? this.ped : this.aux, btn = this.down | this.latch;
     const any = (c: string[], s: Set<string>) => c.some((k) => s.has(k));
     for (const i of this.keys) {
       const k = KEYS[i];
-      if (any(k.left, held)) cyc = -1;
-      if (any(k.right, held)) cyc = any(k.left, held) ? 0 : 1;
+      const side = (any(k.right, held) ? 1 : 0) - (any(k.left, held) ? 1 : 0);
+      if (this.pro) {
+        key = key || side;
+        const p = (held.has(k.ped[1]) ? 1 : 0) - (held.has(k.ped[0]) ? 1 : 0); if (p) aux = p;
+      } else if (side || any(k.left, held)) cyc = side;
       const v = (any(k.up, held) ? 1 : 0) - (any(k.down, held) ? 1 : 0);
       if (this.role === 'winch') { if (v) aux = -v; }
       else if (this.role === 'runner') { if (any(k.up, held)) btn |= BTN.jump; }
@@ -131,17 +148,26 @@ export class Controls {
       for (const c of [...k.act, ...k.jets, ...k.light]) typed.delete(c);
     }
     this.latch = 0;
+    if (this.pro) {
+      // Tasten schlagen den Stick nicht schlagartig voll aus: Antippen kippt nur ein paar Grad
+      const step = key ? 0.07 : 0.2; this.keyCyc += clamp(key - this.keyCyc, -step, step);
+      if (this.keyCyc) cyc = this.keyCyc;
+      btn |= BTN.pro;
+      if (cyc) this.used.cyc += 1 / 60; if (aux) this.used.ped += 1 / 60;
+    }
     r.col = Math.round(this.col * 255); r.cyc = Math.round(cyc * 100); r.aux = Math.round(aux * 100); r.btn = btn;
     if (this.arrows.length) { this.arrows[0].classList.toggle('on', cyc < 0); this.arrows[1].classList.toggle('on', cyc > 0); }
     if (this.knob) this.knob.style.transform = `translateX(${cyc * 62}px)`;
     return r;
   }
-  draw(hover: number, ropeOut: boolean, jetsLeft: number, light: boolean) {
+  /** @param th Neigung in rad: die gelbe Marke am Stick, Mitte = waagerecht */
+  draw(hover: number, ropeOut: boolean, jetsLeft: number, light: boolean, th: number) {
+    if (this.tilt) this.tilt.style.transform = `translateX(${clamp(th / 0.8, -1, 1) * 78}px)`;
     this.lightBtn.classList.toggle('out', light);
     if (this.thumb && this.lever) {
       const h = this.lever.clientHeight;
       const v = this.role === 'winch' ? 0.5 - this.aux * 0.45 : this.col;
-      this.thumb.style.transform = `translateY(${-v * h}px)`;
+      this.thumb.style.transform = `translate(${this.ped * 12}px,${-v * h}px)`;
       this.lever.style.setProperty('--v', String(v));
       if (this.mark) this.mark.style.transform = `translateY(${-hover * h}px)`;
     }

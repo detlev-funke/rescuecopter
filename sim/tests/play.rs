@@ -157,6 +157,10 @@ fn play(mission: u32, stage: u32, seed: u32) -> (bool, f32, f32) {
 }
 
 fn run(mission: u32, stage: u32, seed: u32, flak: bool) -> (bool, f32, f32) {
+    solo(mission, stage, seed, flak, None)
+}
+
+fn solo(mission: u32, stage: u32, seed: u32, flak: bool, mut hands: Option<Hands>) -> (bool, f32, f32) {
     let mut g = Game::new(mission, stage, MODE_SOLO, seed);
     let mut b = Bot::default();
     let mut minf: f32 = 1.0;
@@ -178,6 +182,9 @@ fn run(mission: u32, stage: u32, seed: u32, flak: bool) -> (bool, f32, f32) {
         }
         if g.h[0].n < 0.9 && g.level_t < 15.0 {
             inp.col = 0.1;
+        }
+        if let Some(h) = &mut hands {
+            inp = h.fly(inp, &g.h[0]);
         }
         g.step([inp, NO]);
         minf = minf.min(g.h[0].fuel);
@@ -229,6 +236,34 @@ fn every_stage_can_be_finished() {
         .collect();
     let bad: u32 = jobs.into_iter().map(|j| j.join().unwrap()).sum();
     assert_eq!(bad, 0, "{bad} Stufen nicht geschafft");
+}
+
+/// Fliegt dieselben Wünsche mit der Profi-Steuerung: hält die Neigung selbst und dreht die Nase mit den Pedalen.
+/// `lag` Schritte Verzögerung stehen für Reaktionszeit und Finger.
+struct Hands {
+    lag: usize,
+    past: std::collections::VecDeque<Input>,
+}
+impl Hands {
+    fn new(lag: usize) -> Hands {
+        Hands { lag, past: Default::default() }
+    }
+    fn fly(&mut self, want: Input, h: &Heli) -> Input {
+        let gain = 2.6 - 0.07 * self.lag as f32;
+        // Vorausschauen gleicht einen Teil der Verzögerung aus, wie es ein geübter Mensch tut
+        let ahead = h.th + h.om * (0.12 + self.lag as f32 / 60.0);
+        let rate = (want.cyc * 0.46 - ahead) * gain + 0.0055 * h.vx + 0.14 * h.th;
+        let nose = if h.vx.abs() > 4.0 { h.vx.signum() } else { h.dir };
+        let q = |v: f32| (v.clamp(-1.0, 1.0) * 100.0).round() / 100.0;
+        self.past.push_back(Input {
+            cyc: q(rate / 0.7),
+            aux: q((nose - h.yaw) * 1.2),
+            ..want
+        });
+        let old = if self.past.len() > self.lag { self.past.pop_front().unwrap() } else { NO };
+        // Knöpfe schaltet der Autopilot im Wechsel, verspätet kämen sie doppelt an
+        Input { btn: want.btn | BTN_PRO, ..old }
+    }
 }
 
 #[test]
@@ -704,4 +739,102 @@ fn darkness_hides_from_flak() {
     assert_eq!(shots(&mut g), 0, "dunkel bleibt man unbemerkt");
     g.lamps[0].on = true;
     assert!(shots(&mut g) > 0, "mit Licht wird geschossen");
+}
+
+// ---------- Profi-Steuerung ----------
+#[test]
+fn pro_controls_can_finish_every_stage() {
+    let jobs: Vec<_> = [M_SCHOOL, M_CITY, M_EVEREST, M_COMMANDO]
+        .into_iter()
+        .flat_map(|m| [0, 10].map(|lag| (m, lag)))
+        .map(|(m, lag)| {
+            std::thread::spawn(move || {
+                let mut bad = 0;
+                for s in 1..=8 {
+                    let (ok, t, f) = solo(m, s, 1, false, Some(Hands::new(lag)));
+                    println!("Profi m{m} s{s} lag{lag}: ok={ok} t={t:.0}s minfuel={f:.2}");
+                    bad += !ok as u32;
+                }
+                bad
+            })
+        })
+        .collect();
+    let bad: u32 = jobs.into_iter().map(|j| j.join().unwrap()).sum();
+    assert_eq!(bad, 0, "{bad} Stufen nicht geschafft");
+}
+
+/// Ruhige Hände: halten mit `lag` Schritten Reaktionszeit eine Stelle in der Luft
+fn calm(g: &Game, tx: f32, ty: f32, lag: usize) -> Input {
+    let h = &g.h[0];
+    let th = (((tx - h.x) * 0.3).clamp(-8.0, 8.0) - h.vx) * 0.035;
+    let ahead = h.th + h.om * (lag as f32 / 60.0 + 0.1);
+    Input {
+        col: if h.n < 0.9 && g.level_t < 15.0 { 0.1 } else { (h.hover + (((ty - h.y) * 0.5).clamp(-3.0, 5.0) - h.vy) * 0.09).clamp(0.05, 1.0) },
+        cyc: ((th.clamp(-0.35, 0.35) - ahead) * 2.0).clamp(-1.0, 1.0),
+        aux: ((h.dir - h.yaw) * 1.2).clamp(-1.0, 1.0),
+        btn: BTN_PRO,
+    }
+}
+
+#[test]
+fn pro_hover_survives_slow_hands() {
+    for lag in [0, 9, 18] {
+        let mut g = Game::new(M_SCHOOL, 1, MODE_SOLO, 1);
+        let mut q = std::collections::VecDeque::new();
+        let (mut worst, mut low, mut tilt) = (0.0f32, 99.0f32, 0.0f32);
+        for k in 0..60 * 90 {
+            q.push_back(calm(&g, if k > 60 * 40 { 25.0 } else { 0.0 }, 90.0, lag));
+            let i = if q.len() > lag { q.pop_front().unwrap() } else { NO };
+            g.step([i, NO]);
+            if k > 60 * 60 {
+                worst = worst.max((g.h[0].x - 25.0).abs());
+                low = low.min(g.h[0].agl);
+                tilt = tilt.max(g.h[0].th.abs());
+            }
+        }
+        println!("Schweben mit {lag} Schritten Verzögerung: höchstens {worst:.2} m daneben, Neigung bis {tilt:.2}, Höhe ab {low:.0} m");
+        assert!(g.h[0].alive && low > 15.0 && worst < 3.0);
+    }
+}
+
+/// Schwebt still in der Luft und führt dann `f` aus: Neigung und Nase je Schritt
+fn aloft(f: impl Fn(usize, &Heli) -> Input, secs: f32) -> Vec<(f32, f32)> {
+    let mut g = Game::new(M_SCHOOL, 1, MODE_SOLO, 1);
+    for _ in 0..60 * 40 {
+        let i = calm(&g, 0.0, 90.0, 0);
+        g.step([i, NO]);
+    }
+    assert!(g.h[0].alive && g.h[0].agl > 20.0 && g.h[0].th.abs() < 0.12);
+    (0..(secs * 60.0) as usize)
+        .map(|k| {
+            let i = f(k, &g.h[0]);
+            g.step([i, NO]);
+            (g.h[0].th, g.h[0].yaw)
+        })
+        .collect()
+}
+
+#[test]
+fn pro_stick_holds_attitude_and_pedals_turn_the_nose() {
+    let col = |h: &Heli| (h.hover - h.vy * 0.09).clamp(0.0, 1.0);
+    // Kurz drücken, loslassen: Die Neigung bleibt, die einfache Steuerung stellt sich gerade
+    let tap = |bit: u32| {
+        aloft(move |k, h| Input { col: col(h), cyc: if k < 24 { 0.8 } else { 0.0 }, aux: 0.0, btn: bit }, 2.0)
+    };
+    let (pro, easy) = (tap(BTN_PRO), tap(0));
+    println!("Neigung nach 0,4 s {:.2} und 2 s {:.2}, einfach {:.2}", pro[24].0, pro[119].0, easy[119].0);
+    assert!(pro[24].0 > 0.12 && pro[119].0 > 0.6 * pro[24].0);
+    assert!(easy[119].0.abs() < 0.05);
+    // Voller Ausschlag überschlägt ihn nicht
+    let hard = aloft(|_, h| Input { col: col(h), cyc: 1.0, aux: 0.0, btn: BTN_PRO }, 3.0);
+    assert!(hard.iter().all(|s| s.0 < 1.05));
+    // Pedal links dreht die Nase nach links, ohne dass er wegkippt; der Stick allein dreht sie im Schweben nicht
+    let left = aloft(|k, h| Input { col: col(h), cyc: 0.0, aux: if k < 90 { -1.0 } else { 0.0 }, btn: BTN_PRO }, 2.0);
+    println!("Nase nach Pedal {:.2}", left[119].1);
+    assert!(left[119].1 < -0.9);
+    // Schub aufreißen stößt die Nase an, danach fängt der Heckrotor sie
+    let pull = aloft(|_, _| Input { col: 1.0, cyc: 0.0, aux: 0.0, btn: BTN_PRO }, 1.0);
+    let min = pull.iter().map(|s| s.1).fold(1.0, f32::min);
+    println!("Nase beim Schubaufreißen {min:.2}");
+    assert!(min < 0.93 && min > 0.2);
 }

@@ -161,6 +161,11 @@ h2{font-size:36px;line-height:1.05;font-weight:700}
 .rail{position:relative;width:clamp(170px,25vw,220px);height:74px;background:#1a0f0d73;box-shadow:inset 0 0 0 2px #ffffff59;border-radius:6px;display:grid;place-items:center}
 .pane.left .rail,.pane.right .rail{width:168px}
 .rail i{position:absolute;width:2px;height:100%;background:#fff6}
+.rail u{position:absolute;left:calc(50% - 8px);top:-13px;width:0;height:0;border:8px solid transparent;border-top:12px solid var(--sun);border-bottom:0;filter:drop-shadow(0 1px 2px #000a)}
+.throttle.pro .lever{left:calc(var(--l) + 12px)}.throttle.pro .cap{left:calc(var(--l) + 12px)}
+.throttle.pro .lever::before,.throttle.pro .lever::after{content:"";position:absolute;bottom:calc(var(--v,0)*100% - 8px);border:8px solid transparent}
+.throttle.pro .lever::before{right:calc(100% + 11px);border-right:9px solid #fffc;border-left:0}
+.throttle.pro .lever::after{left:calc(100% + 24px);border-left:9px solid #fffc;border-right:0}
 .rail b{width:44px;height:58px;background:#fff;border-radius:5px;box-shadow:0 2px 8px #0008,inset 0 -5px 0 #d9d2cc}
 .acts{position:absolute;right:var(--r);bottom:calc(var(--b) + clamp(80px,25vh,104px) + 14px);display:flex;gap:10px}
 .pane.left .acts{right:16px}

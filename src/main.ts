@@ -37,8 +37,8 @@ const ROLES: Record<number, [Role, Role]> = {
 };
 
 // ---------- Gespeichertes ----------
-interface Store { best: Record<string, number>; stage: Record<string, number>; steer: Steer; sound: boolean; gfx: string; seenTips: boolean; wx: Forecast; vol: Volumes; radio: boolean; camp: Camp }
-const store: Store = { best: {}, stage: {}, steer: 'keys', sound: true, gfx: 'auto', seenTips: false, wx: 'auto', vol: { ...VOLUMES }, radio: true, camp: camp(undefined, {}, {}) };
+interface Store { best: Record<string, number>; stage: Record<string, number>; steer: Steer; sound: boolean; gfx: string; seenTips: boolean; seenPro: boolean; wx: Forecast; vol: Volumes; radio: boolean; camp: Camp }
+const store: Store = { best: {}, stage: {}, steer: 'keys', sound: true, gfx: 'auto', seenTips: false, seenPro: false, wx: 'auto', vol: { ...VOLUMES }, radio: true, camp: camp(undefined, {}, {}) };
 try { Object.assign(store, JSON.parse(localStorage.getItem('rescuecopter') ?? '{}')); } catch { /* privat surfen */ }
 // Ältere Spielstände kennen weder Regler noch Handlung
 store.vol = { ...VOLUMES, ...store.vol }; store.camp = camp(store.camp, store.stage, store.best);
@@ -91,7 +91,9 @@ function setPads(roles: [Role, 0 | 1][]) {
   for (const p of pads) p.el.remove();
   const jets = mission === Mission.Commando, half = roles.length > 1;
   if (mission === Mission.Tunnel) roles = roles.map(([, i]) => ['pilotWinchless', i]);
+  const old = pads;
   pads = roles.map(([r, i]) => new Controls(r, store.steer, half ? [i] : [0, 1], half ? (i ? 'right' : 'left') : '', jets));
+  pads.forEach((p, i) => p.keep(old[i]));
   $('panes').replaceChildren(...pads.map((p) => p.el));
 }
 function begin(m: number, st: number, md: number, seed: number) {
@@ -246,6 +248,12 @@ function tip(): string {
   const hurt = damageTip(sim, view.focus === 'heli1' ? 1 : 0); if (hurt) return hurt;
   const touch = matchMedia('(pointer: coarse)').matches;
   if (g(C.n) < 0.85 && g(C.contacts) > 0) return g(C.engine) ? 'Die Turbine läuft hoch …' : touch ? 'Schieb den Schubhebel links ein Stück hoch' : 'Halt W oder ↑, um Schub zu geben';
+  if (store.steer === 'pro' && !store.seenPro && mode === Mode.Solo) {
+    const u = pads[0].used;
+    if (u.cyc < 2.5) return touch ? 'Rechts kippst du die Nase. Sie bleibt gekippt, bis du gegensteuerst' : 'A und D kippen die Nase. Sie bleibt gekippt, bis du gegensteuerst';
+    if (u.ped < 0.6) return touch ? 'Pedale: Zieh den Schubhebel seitlich, das dreht die Nase' : 'Pedale: Y und X drehen die Nase';
+    store.seenPro = true; save();
+  }
   if (mission === Mission.Search) {
     if (!g(C.light)) return touch ? 'Ohne Licht findest du niemanden' : 'Taste L schaltet den Scheinwerfer ein';
     if (mode === Mode.Winch && sim.cur[H.time] < 25) return 'Winde: Bei eingeholtem Seil zielst du mit links und rechts den Scheinwerfer';
@@ -294,7 +302,7 @@ function hud() {
   put('air', `${Math.round(g(C.rho) * 100)} %`);
   const w = c[H.wind]; put('wind', Math.abs(w) < 0.6 ? 'still' : `${w > 0 ? '→' : '←'} ${fmt(Math.abs(w) * 3.6)}`);
   if (!paused || link) sounds(i, fly, lowN, lowF, w);
-  pads.forEach((p, k) => { const h = mode === Mode.Duo ? (link ? me : k) : 0; p.draw(sim.heli(h, C.hover), sim.heli(h, C.ropeOut) > 0, c[H.jetsLeft], sim.heli(h, C.light) > 0); });
+  pads.forEach((p, k) => { const h = mode === Mode.Duo ? (link ? me : k) : 0; p.draw(sim.heli(h, C.hover), sim.heli(h, C.ropeOut) > 0, c[H.jetsLeft], sim.heli(h, C.light) > 0, sim.heli(h, C.th)); });
   const t = tip(); if (cache.get('tip') !== t) { cache.set('tip', t); $('tip').textContent = t; $('tip').hidden = !t; }
   arrow(i, fly);
 }

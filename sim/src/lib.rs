@@ -2,6 +2,7 @@
 //! JavaScript liest den Zustand aus einem flachen f32-Puffer (Aufbau: src/sim.ts).
 pub mod damage;
 pub mod drama;
+pub mod pro;
 pub mod game;
 pub mod heli;
 pub mod math;

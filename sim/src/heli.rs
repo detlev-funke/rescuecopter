@@ -30,6 +30,9 @@ const HULL: [(f32, f32, f32); 5] = [
     (0.0, ROTOR_Y + 0.2, 0.3),
 ];
 
+/// Eingabe stammt von der Profi-Steuerung, siehe pro.rs. aux ist dann das Pedal.
+pub const BTN_PRO: u32 = 32;
+
 #[derive(Clone, Copy, Default)]
 pub struct Input {
     pub col: f32,
@@ -89,6 +92,9 @@ pub struct Heli {
     pub rest: bool,
     /// Tempo der Winde in m/s, positiv beim Ausfahren.
     pub winch: f32,
+    /// Profi-Steuerung: Drehrate um die Hochachse und vom Heckrotor ausgeglichene Leistung
+    pub yaw_v: f32,
+    pub trim: f32,
 }
 
 impl Heli {
@@ -135,6 +141,8 @@ impl Heli {
             body: HOOK_R,
             rest: false,
             winch: 0.0,
+            yaw_v: 0.0,
+            trim: 0.0,
         }
     }
     pub fn to_world(&self, bx: f32, by: f32) -> (f32, f32) {
@@ -158,8 +166,9 @@ impl Heli {
 
     pub fn step(&mut self, w: &World, inp: Input, t: f32, dt: f32, endless_fuel: bool) -> Hit {
         let rho = w.density(self.y);
+        let pro = inp.btn & BTN_PRO != 0;
         // Pitch folgt dem Hebel mit kleiner Verzögerung
-        self.col = approach(self.col, clamp(inp.col, 0.0, 1.0), 2.2 * dt);
+        self.col = approach(self.col, clamp(inp.col, 0.0, 1.0), if pro { 4.5 } else { 2.2 } * dt);
         if inp.col > 0.04 && self.fuel > 0.0 && !self.dmg.dead_engine() {
             self.engine = true;
         }
@@ -218,7 +227,8 @@ impl Heli {
 
         let spd = len(ax, ay);
         let drag = 0.06 * m / 2300.0 + 0.0042 * spd * rho;
-        let mut fx = self.thrust * s - drag * 2300.0 * ax + self.load.0;
+        let wide = if pro { self.broadside(ax) } else { 1.0 };
+        let mut fx = self.thrust * s - drag * wide * 2300.0 * ax + self.load.0;
         let mut fy = self.thrust * c - drag * 2300.0 * ay * 1.3 + self.load.1 - m * G;
 
         // Lage: der Knüppel gibt den Neigungswinkel vor
@@ -232,11 +242,20 @@ impl Heli {
             want += 0.07 * self.yaw;
         }
         let mut tq_b = ((want * air - self.th) * 15.0 * auth - self.om * (6.4 * auth + 0.6)) * INERTIA;
+        if pro && self.contacts == 0 {
+            tq_b = self.stick(inp.cyc, ax, auth) * INERTIA;
+        }
         tq_b += self.vrs * (t * 17.0).sin() * 1.6 * INERTIA;
         // Ungleiche Blätter rütteln
         tq_b += (1.0 - self.dmg.blade) * self.n * (t * 13.0).sin() * 1.3 * INERTIA;
 
-        self.turn(inp.cyc, dt);
+        // Ohne Heckrotor helfen auch die Pedale nicht mehr
+        if pro && self.dmg.tail > crate::damage::TAIL_LOST {
+            self.dmg.spin = false;
+            self.pedals(inp.aux, ax, dt);
+        } else {
+            self.turn(inp.cyc, dt);
+        }
 
         // Kufen
         let mut hit = Hit::None;
